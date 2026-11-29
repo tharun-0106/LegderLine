@@ -325,7 +325,9 @@ func TestCheckDetectsI5(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+			// Not parallel: the subtests corrupt the same rows, and a parallel
+			// one would wait on another's uncommitted change, holding a pooled
+			// connection for the whole wait.
 			bg := context.Background()
 			tx, err := e.pool.BeginTx(bg, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 			require.NoError(t, err)
