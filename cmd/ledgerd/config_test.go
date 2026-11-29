@@ -14,12 +14,15 @@ func envMap(m map[string]string) func(string) string {
 
 func TestLoadConfig(t *testing.T) {
 	t.Parallel()
+	const dsn = "postgres://db:5432/x"
 	tests := []struct {
 		name    string
 		env     map[string]string
+		noDB    bool // leave DATABASE_URL unset; otherwise it is set to dsn
 		want    config
 		wantErr string
 	}{
+		{name: "missing DATABASE_URL", noDB: true, wantErr: "DATABASE_URL: required"},
 		{
 			name: "defaults",
 			env:  nil,
@@ -43,12 +46,20 @@ func TestLoadConfig(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := loadConfig(envMap(tc.env))
+			env := map[string]string{}
+			for k, v := range tc.env {
+				env[k] = v
+			}
+			if !tc.noDB {
+				env["DATABASE_URL"] = dsn
+			}
+			got, err := loadConfig(envMap(env))
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return
 			}
 			require.NoError(t, err)
+			tc.want.DatabaseURL = dsn
 			require.Equal(t, tc.want, got)
 		})
 	}
