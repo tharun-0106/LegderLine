@@ -33,6 +33,8 @@ func newRouter(l ledgerService, log *slog.Logger) http.Handler {
 		r.Get("/accounts/{id}", a.getAccount)
 		r.Get("/accounts/{id}/entries", a.listEntries)
 		r.Post("/transfers", a.createTransfer)
+		r.Post("/transfers/{id}/post", a.postTransfer)
+		r.Post("/transfers/{id}/void", a.voidTransfer)
 	})
 	return r
 }

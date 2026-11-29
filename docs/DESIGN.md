@@ -84,6 +84,8 @@ stateDiagram-v2
 - Transitions are `UPDATE transfers SET status = $new WHERE id = $id AND status = 'pending'`; 0 rows affected means another actor won.
 - Post/void/expire each create a new journal record of the counter changes (pending → posted, or pending released). Nothing is updated in place in the journal.
 - Card mapping: authorize = pending, capture = post, authorization reversal = void.
+- **The deadline is hard.** A pending transfer requires `timeout_seconds` in 1..2,592,000 (30 days) and gets `expires_at = created_at + timeout_seconds`. Post and void succeed only while `now < expires_at`. Expiry succeeds only once `now ≥ expires_at`. Both conditions sit in the conditional `UPDATE`. A late post or void gets `invalid_transition`, so a delayed sweeper only holds funds longer and never changes an outcome.
+- **Post and void act in place.** They change the pending transfer's `status` and do not create a separate transfer. The new journal entries carry the pending transfer's ID: `release_*` for the reserved amount, plus `post_*` for the posted amount on a post. The posted amount is recorded on the `pending → posted` transition row. A repeated post or void, or one that loses a race, gets `invalid_transition` (409, definite). Retries are made safe by the idempotency layer (§8), not by the ledger.
 
 ## 6. Architecture
 
@@ -139,8 +141,8 @@ flowchart TB
 | Table | Purpose | Columns |
 | --- | --- | --- |
 | `accounts` | Account + derived counters | `id uuid pk`, `currency char(3)`, `normal_balance text` (debit/credit), `allow_negative bool`, `debits_pending`, `debits_posted`, `credits_pending`, `credits_posted` (bigint ≥ 0), `version bigint`, `created_at` |
-| `transfers` | One row per transfer; only `status` changes, only from pending | `id uuid pk` (client-chosen), `debit_account`, `credit_account`, `amount bigint > 0`, `currency`, `status`, `pending_id uuid null`, `timeout_seconds int null`, `expires_at`, `created_at` |
-| `transfer_transitions` | History of state changes (for I6) | `transfer_id`, `from_status`, `to_status`, `amount`, `at` |
+| `transfers` | One row per transfer. Only `status` changes, and only from pending; a `transfers_guard` trigger enforces this. `amount` is the reserved amount for two-phase transfers. | `id uuid pk` (client-chosen), `debit_account`, `credit_account`, `amount bigint > 0`, `currency`, `status`, `pending_id uuid null` (unused: post and void act in place, §5), `timeout_seconds int null`, `expires_at` (both set exactly for two-phase), `created_at` |
+| `transfer_transitions` | History of state changes (for I6) | `transfer_id`, `from_status` (NULL when created), `to_status`, `amount` (posted amount for `→ posted`, reserved amount otherwise), `at` |
 | `journal_entries` | Append-only | `seq bigserial pk`, `transfer_id`, `account_id`, `kind` (pending_debit, pending_credit, post_debit, post_credit, release_debit, release_credit), `amount`, `prev_hash bytea`, `hash bytea` |
 | `journal_segments` | Sealed ranges | `segment_no`, `first_seq`, `last_seq`, `manifest_hash`, `sealed_at` |
 | `idempotency_keys` | One row per (merchant, key) | `merchant_id`, `key`, `request_hash`, `recovery_point`, `locked_until`, `response_code`, `response_body jsonb`, `created_at`; unique (merchant_id, key) |
@@ -171,8 +173,8 @@ Guards: `CHECK (amount > 0)`, `CHECK (debit_account <> credit_account)`, unique 
 | `POST /v1/accounts` | Create an account |
 | `GET /v1/accounts/{id}` | Balances: posted, pending, available |
 | `POST /v1/transfers` | Create transfer, posted or pending (`pending: true`, `timeout_seconds`) |
-| `POST /v1/transfers/{id}/post` | Capture pending transfer (optional `amount` ≤ reserved) |
-| `POST /v1/transfers/{id}/void` | Release pending transfer |
+| `POST /v1/transfers/{id}/post` | Capture pending transfer. Body is optional: `{"amount": n}` with 1 ≤ n ≤ reserved. An empty body or `{}` posts the full amount. Returns 200. |
+| `POST /v1/transfers/{id}/void` | Release pending transfer. Body is empty or `{}`. Returns 200. |
 | `POST /v1/payments` | Reserve, charge PSP, post or void |
 | `GET /v1/payments/{id}` | Payment status |
 | `POST /v1/webhooks/psp` | PSP webhook receiver |

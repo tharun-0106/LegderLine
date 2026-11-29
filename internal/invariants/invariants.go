@@ -87,7 +87,7 @@ WHERE NOT allow_negative
 ORDER BY id
 LIMIT 50`
 
-// Check verifies the invariants implemented so far (I1, I2, I3) against a
+// Check verifies the invariants implemented so far (I1, I2, I3, I6) against a
 // consistent snapshot of the database. It returns Violations if any is
 // broken, another error if the check itself failed, and nil otherwise.
 // It is safe to run while other transactions write.
@@ -103,6 +103,12 @@ func Check(ctx context.Context, db *pgxpool.Pool) error {
 // CheckTx is Check inside the caller's transaction. Use a REPEATABLE READ
 // transaction for a consistent result while other transactions write.
 func CheckTx(ctx context.Context, tx pgx.Tx) error {
+	// The checks scan whole tables. Parallel workers would each allocate
+	// dynamic shared memory, which many concurrent checks exhaust in a
+	// container's default 64 MB /dev/shm; serial plans are fast enough.
+	if _, err := tx.Exec(ctx, `SET LOCAL max_parallel_workers_per_gather = 0`); err != nil {
+		return fmt.Errorf("invariants: disable parallel query: %w", err)
+	}
 	var vs Violations
 	checks := []struct {
 		name string
@@ -111,6 +117,7 @@ func CheckTx(ctx context.Context, tx pgx.Tx) error {
 		{"I1", checkI1},
 		{"I2", checkI2},
 		{"I3", checkI3},
+		{"I6", checkI6},
 	}
 	for _, c := range checks {
 		details, err := c.run(ctx, tx)

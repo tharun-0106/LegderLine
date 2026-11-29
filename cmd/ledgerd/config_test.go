@@ -26,22 +26,30 @@ func TestLoadConfig(t *testing.T) {
 		{
 			name: "defaults",
 			env:  nil,
-			want: config{Addr: ":8080", LogLevel: slog.LevelInfo, ShutdownTimeout: 10 * time.Second},
+			want: config{Addr: ":8080", LogLevel: slog.LevelInfo, ShutdownTimeout: 10 * time.Second,
+				SweeperInterval: time.Second, SweeperBatch: 100},
 		},
 		{
 			name: "overrides",
-			env:  map[string]string{"LEDGERD_ADDR": "127.0.0.1:9000", "LOG_LEVEL": "debug", "SHUTDOWN_TIMEOUT": "3s"},
-			want: config{Addr: "127.0.0.1:9000", LogLevel: slog.LevelDebug, ShutdownTimeout: 3 * time.Second},
+			env: map[string]string{"LEDGERD_ADDR": "127.0.0.1:9000", "LOG_LEVEL": "debug", "SHUTDOWN_TIMEOUT": "3s",
+				"SWEEPER_INTERVAL": "250ms", "SWEEPER_BATCH": "7"},
+			want: config{Addr: "127.0.0.1:9000", LogLevel: slog.LevelDebug, ShutdownTimeout: 3 * time.Second,
+				SweeperInterval: 250 * time.Millisecond, SweeperBatch: 7},
 		},
 		{
 			name: "log level is case-insensitive",
 			env:  map[string]string{"LOG_LEVEL": "WARN"},
-			want: config{Addr: ":8080", LogLevel: slog.LevelWarn, ShutdownTimeout: 10 * time.Second},
+			want: config{Addr: ":8080", LogLevel: slog.LevelWarn, ShutdownTimeout: 10 * time.Second,
+				SweeperInterval: time.Second, SweeperBatch: 100},
 		},
 		{name: "bad log level", env: map[string]string{"LOG_LEVEL": "loud"}, wantErr: "LOG_LEVEL"},
 		{name: "bad duration", env: map[string]string{"SHUTDOWN_TIMEOUT": "ten"}, wantErr: "SHUTDOWN_TIMEOUT"},
 		{name: "zero duration", env: map[string]string{"SHUTDOWN_TIMEOUT": "0s"}, wantErr: "must be positive"},
 		{name: "negative duration", env: map[string]string{"SHUTDOWN_TIMEOUT": "-1s"}, wantErr: "must be positive"},
+		{name: "bad sweeper interval", env: map[string]string{"SWEEPER_INTERVAL": "often"}, wantErr: "SWEEPER_INTERVAL"},
+		{name: "zero sweeper interval", env: map[string]string{"SWEEPER_INTERVAL": "0s"}, wantErr: "SWEEPER_INTERVAL: must be positive"},
+		{name: "bad sweeper batch", env: map[string]string{"SWEEPER_BATCH": "lots"}, wantErr: "SWEEPER_BATCH"},
+		{name: "zero sweeper batch", env: map[string]string{"SWEEPER_BATCH": "0"}, wantErr: "SWEEPER_BATCH"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
