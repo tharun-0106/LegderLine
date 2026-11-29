@@ -25,12 +25,46 @@ const (
 // authenticated (DESIGN §8).
 const defaultMerchantID = "default"
 
+// pspMerchantID owns the idempotency keys of PSP webhooks (the PSP's event
+// IDs), apart from every merchant's own keys.
+const pspMerchantID = "psp"
+
 func merchantOf(*http.Request) string { return defaultMerchantID }
 
-// newRouter wires the HTTP API (DESIGN §9) to l, with idempotency keys kept
-// in keys. The /healthz route uses neither, so tests of it may pass nil.
+func pspOf(*http.Request) string { return pspMerchantID }
+
+// routerConfig is what newRouterWith wires together.
+type routerConfig struct {
+	ledger ledgerService
+	keys   *idempotency.Store
+	// payments may be nil, which leaves out the payment routes.
+	payments paymentService
+	// merchant returns a request's merchant; nil means merchantOf. Tests
+	// give each test its own merchant, so their payments stay apart.
+	merchant func(*http.Request) string
+	log      *slog.Logger
+}
+
+// newRouter wires the ledger API (DESIGN §9) to l, with idempotency keys
+// kept in keys. The /healthz route uses neither, so tests of it may pass
+// nil.
 func newRouter(l ledgerService, keys *idempotency.Store, log *slog.Logger) http.Handler {
-	a := &api{ledger: l, log: log}
+	return newRouterWith(routerConfig{ledger: l, keys: keys, log: log})
+}
+
+// newRouterWith wires the HTTP API (DESIGN §9).
+func newRouterWith(cfg routerConfig) http.Handler {
+	a := &api{ledger: cfg.ledger, payments: cfg.payments, log: cfg.log}
+	merchant := cfg.merchant
+	if merchant == nil {
+		merchant = merchantOf
+	}
+	keyed := func(m func(*http.Request) string) func(http.Handler) http.Handler {
+		return idempotency.Middleware(idempotency.Config{
+			Store: cfg.keys, Merchant: m, WriteError: a.writeErrorNoAttrs,
+			MaxBodyBytes: maxBodyBytes, Log: cfg.log,
+		})
+	}
 	r := chi.NewRouter()
 	r.NotFound(a.notFound)
 	r.MethodNotAllowed(a.methodNotAllowed)
@@ -38,18 +72,25 @@ func newRouter(l ledgerService, keys *idempotency.Store, log *slog.Logger) http.
 	r.Route("/v1", func(r chi.Router) {
 		r.Get("/accounts/{id}", a.getAccount)
 		r.Get("/accounts/{id}/entries", a.listEntries)
+		if cfg.payments != nil {
+			r.Get("/payments/{id}", a.getPayment)
+		}
 
 		// Every mutating route requires Idempotency-Key (CLAUDE.md rule 4).
 		r.Group(func(r chi.Router) {
-			r.Use(idempotency.Middleware(idempotency.Config{
-				Store: keys, Merchant: merchantOf, WriteError: a.writeErrorNoAttrs,
-				MaxBodyBytes: maxBodyBytes, Log: log,
-			}))
+			r.Use(keyed(merchant))
 			r.Post("/accounts", a.createAccount)
 			r.Post("/transfers", a.createTransfer)
 			r.Post("/transfers/{id}/post", a.postTransfer)
 			r.Post("/transfers/{id}/void", a.voidTransfer)
+			if cfg.payments != nil {
+				r.Post("/payments", a.createPayment)
+			}
 		})
+		// The PSP sends its event ID as the key; psp_events dedups too.
+		if cfg.payments != nil {
+			r.With(keyed(pspOf)).Post("/webhooks/psp", a.pspWebhook)
+		}
 	})
 	return r
 }

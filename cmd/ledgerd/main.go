@@ -15,8 +15,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/tharun-0106/LegderLine/internal/clock"
+	"github.com/tharun-0106/LegderLine/internal/faults"
 	"github.com/tharun-0106/LegderLine/internal/idempotency"
 	"github.com/tharun-0106/LegderLine/internal/ledger"
+	"github.com/tharun-0106/LegderLine/internal/payments"
+	"github.com/tharun-0106/LegderLine/internal/psp"
+	"github.com/tharun-0106/LegderLine/internal/psp/mock"
 )
 
 func main() {
@@ -68,16 +72,63 @@ func run(ctx context.Context, getenv func(string) string, stdout io.Writer) erro
 	}
 	log.Info("listening", "addr", ln.Addr().String())
 
+	pspURL := cfg.PSPURL
+	if pspURL == "" {
+		mockPSP, stopMock, err := startMockPSP(ctx, clk, ln.Addr(), log)
+		if err != nil {
+			_ = ln.Close()
+			return err
+		}
+		defer stopMock()
+		pspURL = mockPSP
+	}
+	pay, err := payments.New(pool, led, psp.NewHTTPClient(pspURL, cfg.PSPTimeout), clk, log,
+		payments.Options{HoldTimeout: cfg.PaymentHoldTimeout})
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+	recovery, err := payments.NewRecovery(pay, keys, cfg.RecoveryInterval, cfg.RecoveryBatch, log)
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+
 	// Stop the workers when serve returns, for whatever reason, and wait for
-	// them before the deferred pool.Close. An expiry or cleanup cut off by
-	// the cancel rolls back and is retried after restart.
+	// them before the deferred pool.Close. An expiry, cleanup or recovery
+	// cut off by the cancel rolls back and is retried after restart.
 	workCtx, stopWorkers := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() { sweeper.Run(workCtx) })
 	wg.Go(func() { cleaner.Run(workCtx) })
+	wg.Go(func() { recovery.Run(workCtx) })
 	defer func() {
 		stopWorkers()
 		wg.Wait()
 	}()
-	return serve(ctx, ln, newRouter(led, keys, log), cfg.ShutdownTimeout, log)
+	h := newRouterWith(routerConfig{ledger: led, keys: keys, payments: pay, log: log})
+	return serve(ctx, ln, h, cfg.ShutdownTimeout, log)
+}
+
+// startMockPSP serves the in-process mock PSP (DESIGN §11) on a loopback
+// port, with no faults, sending webhooks to ledgerd at addr. It returns
+// the PSP's URL and a function that stops it.
+func startMockPSP(ctx context.Context, clk clock.Clock, addr net.Addr, log *slog.Logger) (string, func(), error) {
+	port := 0
+	if tcp, ok := addr.(*net.TCPAddr); ok {
+		port = tcp.Port
+	}
+	p := mock.New(mock.Options{
+		Clock: clk, Faults: faults.Noop{}, Log: log.With("component", "mock_psp"),
+		WebhookURL: fmt.Sprintf("http://127.0.0.1:%d/v1/webhooks/psp", port),
+	})
+	srv, err := mock.Serve(ctx, p)
+	if err != nil {
+		return "", nil, err
+	}
+	log.Info("mock psp started", "url", srv.URL)
+	return srv.URL, func() {
+		_ = srv.Close()
+		p.Close()
+	}, nil
 }

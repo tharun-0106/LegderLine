@@ -40,22 +40,69 @@ func (l *Ledger) VoidPending(ctx context.Context, id uuid.UUID) (Transfer, error
 	return l.transition(ctx, id, StatusVoided, 0)
 }
 
-// expire expires a pending transfer whose deadline has passed, releasing
-// the reserved amount. It is the sweeper's transition.
-func (l *Ledger) expire(ctx context.Context, id uuid.UUID) (Transfer, error) {
+// Expire expires pending transfer id once its deadline has passed,
+// releasing the reserved amount. It is the sweeper's transition for one
+// transfer; before the deadline it fails with invalid_transition.
+func (l *Ledger) Expire(ctx context.Context, id uuid.UUID) (Transfer, error) {
 	return l.transition(ctx, id, StatusExpired, 0)
 }
 
-// transition moves pending transfer id to status to. postAmount is used
-// only for StatusPosted (0 = the full reserved amount).
+// PostPendingTx is PostPending inside the caller's transaction (the
+// payment service's Post-RPC). It takes the account locks in tx; see
+// CreateTransferTx for the lock-order rule. Nothing is durable until the
+// caller commits, and a failed commit is indeterminate.
+func (l *Ledger) PostPendingTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, amount int64) (Transfer, error) {
+	return l.transitionIn(ctx, tx, id, StatusPosted, amount)
+}
+
+// VoidPendingTx is VoidPending inside the caller's transaction; see
+// PostPendingTx.
+func (l *Ledger) VoidPendingTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Transfer, error) {
+	return l.transitionIn(ctx, tx, id, StatusVoided, 0)
+}
+
+// transition moves pending transfer id to status to in its own
+// transaction. postAmount is used only for StatusPosted (0 = the full
+// reserved amount).
 func (l *Ledger) transition(ctx context.Context, id uuid.UUID, to Status, postAmount int64) (Transfer, error) {
 	log := l.log.With("transfer_id", id)
+	t, err := l.transitionTx(ctx, id, to, postAmount)
+	if err != nil {
+		if CodeOf(err) == CodeInternal {
+			log.ErrorContext(ctx, "transfer transition failed", "to_status", to, "error", err)
+		}
+		return Transfer{}, err
+	}
+	log.InfoContext(ctx, "transfer "+string(to), "amount", t.Amount, "posted_amount", t.PostedAmount)
+	return t, nil
+}
+
+func (l *Ledger) transitionTx(ctx context.Context, id uuid.UUID, to Status, postAmount int64) (Transfer, error) {
+	tx, err := l.pool.Begin(ctx)
+	if err != nil {
+		return Transfer{}, errInternal(err, "begin")
+	}
+	defer func() { _ = tx.Rollback(ctx) }() // no-op after Commit
+
+	t, err := l.transitionIn(ctx, tx, id, to, postAmount)
+	if err != nil {
+		return Transfer{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		// The commit may or may not have been applied: indeterminate.
+		return Transfer{}, errInternal(err, "commit")
+	}
+	return t, nil
+}
+
+// transitionIn moves pending transfer id to status to in tx.
+func (l *Ledger) transitionIn(ctx context.Context, tx pgx.Tx, id uuid.UUID, to Status, postAmount int64) (Transfer, error) {
 	if id == uuid.Nil {
 		return Transfer{}, errValidation("transfer id is required")
 	}
 	// Accounts and amount never change after creation, so this read needs
 	// no lock; the status is decided by the conditional update below.
-	t, err := l.getTransfer(ctx, id)
+	t, err := scanTransfer(tx.QueryRow(ctx, sqlSelectTransfer, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Transfer{}, errNotFound("transfer %s not found", id)
 	}
@@ -73,24 +120,6 @@ func (l *Ledger) transition(ctx context.Context, id uuid.UUID, to Status, postAm
 			return Transfer{}, errValidation("amount must be between 1 and the reserved amount %d", t.Amount)
 		}
 	}
-
-	t, err = l.transitionTx(ctx, t, to, released, posted)
-	if err != nil {
-		if CodeOf(err) == CodeInternal {
-			log.ErrorContext(ctx, "transfer transition failed", "to_status", to, "error", err)
-		}
-		return Transfer{}, err
-	}
-	log.InfoContext(ctx, "transfer "+string(to), "amount", t.Amount, "posted_amount", t.PostedAmount)
-	return t, nil
-}
-
-func (l *Ledger) transitionTx(ctx context.Context, t Transfer, to Status, released, posted int64) (Transfer, error) {
-	tx, err := l.pool.Begin(ctx)
-	if err != nil {
-		return Transfer{}, errInternal(err, "begin")
-	}
-	defer func() { _ = tx.Rollback(ctx) }() // no-op after Commit
 
 	debit, credit, err := lockAccounts(ctx, tx, t.DebitAccount, t.CreditAccount)
 	if err != nil {
@@ -148,10 +177,6 @@ func (l *Ledger) transitionTx(ctx context.Context, t Transfer, to Status, releas
 	from := StatusPending
 	if err := insertTransition(ctx, tx, t.ID, &from, to, transitionAmount, now); err != nil {
 		return Transfer{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		// The commit may or may not have been applied: indeterminate.
-		return Transfer{}, errInternal(err, "commit")
 	}
 	t.Status = to
 	t.PostedAmount = posted
