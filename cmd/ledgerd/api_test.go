@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/tharun-0106/LegderLine/internal/clock"
+	"github.com/tharun-0106/LegderLine/internal/idempotency"
 	"github.com/tharun-0106/LegderLine/internal/invariants"
 	"github.com/tharun-0106/LegderLine/internal/ledger"
 	"github.com/tharun-0106/LegderLine/internal/testdb"
@@ -27,18 +28,40 @@ type apiClient struct {
 	h http.Handler
 }
 
+var apiEpoch = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
 func newAPIClient(t *testing.T) (*apiClient, *pgxpool.Pool) {
 	t.Helper()
 	pool := testdb.Pool(t)
-	l := ledger.New(pool, clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)), discardLogger())
-	return &apiClient{t: t, h: newRouter(l, discardLogger())}, pool
+	clk := clock.NewFake(apiEpoch)
+	l := ledger.New(pool, clk, discardLogger())
+	return newAPIClientFor(t, l, idempotency.NewStore(pool, clk, discardLogger())), pool
 }
 
-// do sends a request with a raw body and returns status and body.
+func newAPIClientFor(t *testing.T, l ledgerService, keys *idempotency.Store) *apiClient {
+	return &apiClient{t: t, h: newRouter(l, keys, discardLogger())}
+}
+
+// do sends a request with a raw body and returns status and body. A POST
+// gets a fresh Idempotency-Key.
 func (c *apiClient) do(method, path, body string) (int, []byte) {
 	c.t.Helper()
+	key := ""
+	if method == http.MethodPost {
+		key = uuid.NewString()
+	}
+	return c.doKey(method, path, key, body)
+}
+
+// doKey is do with the given Idempotency-Key ("" sends none).
+func (c *apiClient) doKey(method, path, key, body string) (int, []byte) {
+	c.t.Helper()
 	rec := httptest.NewRecorder()
-	c.h.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if key != "" {
+		req.Header.Set(idempotency.Header, key)
+	}
+	c.h.ServeHTTP(rec, req)
 	require.Equal(c.t, "application/json", rec.Header().Get("Content-Type"))
 	return rec.Code, rec.Body.Bytes()
 }
@@ -303,7 +326,7 @@ func TestErrorMapping(t *testing.T) {
 	}
 	require.Len(t, httpStatus, 10, "add a row above for every mapped code")
 	for _, tc := range tests {
-		h := newRouter(failingLedger{err: tc.err}, discardLogger())
+		h := newRouter(failingLedger{err: tc.err}, nil, discardLogger())
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/accounts/"+uuid.NewString(), nil))
 		require.Equal(t, tc.status, rec.Code, tc.err.Error())
@@ -316,12 +339,17 @@ func TestErrorMapping(t *testing.T) {
 
 func TestDecodeRejectsOversizedBody(t *testing.T) {
 	t.Parallel()
-	h := newRouter(failingLedger{err: errors.New("must not be called")}, discardLogger())
+	// Rejected by the idempotency middleware before any key is stored, so
+	// no store is needed.
+	h := newRouter(failingLedger{err: errors.New("must not be called")}, nil, discardLogger())
 	body := bytes.Repeat([]byte(" "), maxBodyBytes+1)
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/accounts", bytes.NewReader(body)))
+	req := httptest.NewRequest(http.MethodPost, "/v1/accounts", bytes.NewReader(body))
+	req.Header.Set(idempotency.Header, uuid.NewString())
+	h.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
-	requireErrorBody(t, rec.Body.Bytes(), ledger.CodeValidationFailed, ledger.OutcomeDefinite)
+	e := requireErrorBody(t, rec.Body.Bytes(), ledger.CodeValidationFailed, ledger.OutcomeDefinite)
+	require.Contains(t, e.Message, "exceeds")
 }
 
 func mustJSON(t *testing.T, v any) string {

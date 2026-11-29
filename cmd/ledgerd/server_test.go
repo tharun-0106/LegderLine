@@ -23,7 +23,7 @@ func discardLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
 func TestHealthz(t *testing.T) {
 	t.Parallel()
 	rec := httptest.NewRecorder()
-	newRouter(nil, discardLogger()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	newRouter(nil, nil, discardLogger()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
@@ -33,7 +33,7 @@ func TestHealthz(t *testing.T) {
 func TestHealthzRejectsOtherMethods(t *testing.T) {
 	t.Parallel()
 	rec := httptest.NewRecorder()
-	newRouter(nil, discardLogger()).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/healthz", nil))
+	newRouter(nil, nil, discardLogger()).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/healthz", nil))
 	require.Equal(t, http.StatusMethodNotAllowed, rec.Code)
 }
 
@@ -72,7 +72,7 @@ func TestServeGracefulShutdown(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", newRouter(nil, discardLogger()))
+	mux.Handle("GET /healthz", newRouter(nil, nil, discardLogger()))
 	mux.HandleFunc("GET /slow", func(w http.ResponseWriter, _ *http.Request) {
 		close(entered)
 		<-release
@@ -154,11 +154,11 @@ func TestRunInvalidConfig(t *testing.T) {
 func TestRunServesAndStops(t *testing.T) {
 	t.Parallel()
 	pool := testdb.Pool(t) // fails early if the database is not up
-	// A real-clock sweeper would expire the fake-clock (2026-01-01) pending
-	// transfers other tests keep in the shared database, so make sure it
-	// never ticks during this test.
+	// A real-clock sweeper or cleanup job would expire the fake-clock
+	// (2026-01-01) pending transfers and idempotency keys other tests keep
+	// in the shared database, so make sure neither ticks during this test.
 	env := envMap(map[string]string{"LEDGERD_ADDR": "127.0.0.1:0", "DATABASE_URL": os.Getenv("DATABASE_URL"),
-		"SWEEPER_INTERVAL": "1h"})
+		"SWEEPER_INTERVAL": "1h", "IDEMPOTENCY_CLEANUP_INTERVAL": "1h"})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	pr, pw := io.Pipe()
