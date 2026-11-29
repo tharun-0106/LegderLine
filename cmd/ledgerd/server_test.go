@@ -8,10 +8,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/tharun-0106/LegderLine/internal/invariants"
+	"github.com/tharun-0106/LegderLine/internal/testdb"
 )
 
 func discardLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
@@ -19,7 +23,7 @@ func discardLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
 func TestHealthz(t *testing.T) {
 	t.Parallel()
 	rec := httptest.NewRecorder()
-	newRouter().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	newRouter(nil, discardLogger()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
@@ -29,7 +33,7 @@ func TestHealthz(t *testing.T) {
 func TestHealthzRejectsOtherMethods(t *testing.T) {
 	t.Parallel()
 	rec := httptest.NewRecorder()
-	newRouter().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/healthz", nil))
+	newRouter(nil, discardLogger()).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/healthz", nil))
 	require.Equal(t, http.StatusMethodNotAllowed, rec.Code)
 }
 
@@ -41,13 +45,20 @@ func listen(t *testing.T) net.Listener {
 	return ln
 }
 
+// testClient does not pool connections. With keep-alives, a request issued
+// right after another's body is closed can start a spare dial before the
+// first connection returns to the pool; that spare connection never sends a
+// request, and Server.Shutdown waits 5s for such StateNew connections, which
+// made TestServeGracefulShutdown flaky.
+var testClient = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+
 // get is safe to call from goroutines other than the test's own.
 func get(url string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
-	return http.DefaultClient.Do(req)
+	return testClient.Do(req)
 }
 
 // TestServeGracefulShutdown checks that cancelling ctx lets an in-flight
@@ -61,7 +72,7 @@ func TestServeGracefulShutdown(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", newRouter())
+	mux.Handle("GET /healthz", newRouter(nil, discardLogger()))
 	mux.HandleFunc("GET /slow", func(w http.ResponseWriter, _ *http.Request) {
 		close(entered)
 		<-release
@@ -142,12 +153,14 @@ func TestRunInvalidConfig(t *testing.T) {
 // from the JSON "listening" log line, calls /healthz, then cancels ctx.
 func TestRunServesAndStops(t *testing.T) {
 	t.Parallel()
+	pool := testdb.Pool(t) // fails early if the database is not up
+	env := envMap(map[string]string{"LEDGERD_ADDR": "127.0.0.1:0", "DATABASE_URL": os.Getenv("DATABASE_URL")})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	pr, pw := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		err := run(ctx, envMap(map[string]string{"LEDGERD_ADDR": "127.0.0.1:0"}), pw)
+		err := run(ctx, env, pw)
 		_ = pw.Close()
 		done <- err
 	}()
@@ -168,4 +181,5 @@ func TestRunServesAndStops(t *testing.T) {
 
 	cancel()
 	require.NoError(t, <-done)
+	require.NoError(t, invariants.Check(context.Background(), pool))
 }
