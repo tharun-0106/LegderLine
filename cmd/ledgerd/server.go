@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/tharun-0106/LegderLine/internal/idempotency"
 )
 
 const (
@@ -19,22 +21,35 @@ const (
 	idleTimeout       = 60 * time.Second
 )
 
-// newRouter wires the HTTP API (DESIGN §9) to l. The /healthz route does not
-// use l, so tests of it may pass nil.
-func newRouter(l ledgerService, log *slog.Logger) http.Handler {
+// defaultMerchantID owns every idempotency key until merchants are
+// authenticated (DESIGN §8).
+const defaultMerchantID = "default"
+
+func merchantOf(*http.Request) string { return defaultMerchantID }
+
+// newRouter wires the HTTP API (DESIGN §9) to l, with idempotency keys kept
+// in keys. The /healthz route uses neither, so tests of it may pass nil.
+func newRouter(l ledgerService, keys *idempotency.Store, log *slog.Logger) http.Handler {
 	a := &api{ledger: l, log: log}
 	r := chi.NewRouter()
 	r.NotFound(a.notFound)
 	r.MethodNotAllowed(a.methodNotAllowed)
 	r.Get("/healthz", handleHealthz)
 	r.Route("/v1", func(r chi.Router) {
-		// Idempotency-Key middleware wraps the mutating routes from M3.
-		r.Post("/accounts", a.createAccount)
 		r.Get("/accounts/{id}", a.getAccount)
 		r.Get("/accounts/{id}/entries", a.listEntries)
-		r.Post("/transfers", a.createTransfer)
-		r.Post("/transfers/{id}/post", a.postTransfer)
-		r.Post("/transfers/{id}/void", a.voidTransfer)
+
+		// Every mutating route requires Idempotency-Key (CLAUDE.md rule 4).
+		r.Group(func(r chi.Router) {
+			r.Use(idempotency.Middleware(idempotency.Config{
+				Store: keys, Merchant: merchantOf, WriteError: a.writeErrorNoAttrs,
+				MaxBodyBytes: maxBodyBytes, Log: log,
+			}))
+			r.Post("/accounts", a.createAccount)
+			r.Post("/transfers", a.createTransfer)
+			r.Post("/transfers/{id}/post", a.postTransfer)
+			r.Post("/transfers/{id}/void", a.voidTransfer)
+		})
 	})
 	return r
 }

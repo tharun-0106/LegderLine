@@ -21,3 +21,20 @@
 - `internal/ledger`: `pending: true` + `timeout_seconds` reserve funds in the pending counters. `PostPending(id, amount)` (0 = full; a partial post releases the rest) and `VoidPending(id)` share one path with expiry: lock accounts in ascending order, run a conditional `UPDATE … WHERE status = 'pending'` with a rows-affected check, write `release_*` (+ `post_*`) entries and one transition row. `ExpireDue` and `Sweeper` (clock-driven, one transaction per transfer) run in ledgerd (`SWEEPER_INTERVAL`, `SWEEPER_BATCH`). HTTP: `POST /v1/transfers/{id}/post|void`.
 - Decisions (added to DESIGN §5/§7/§9): the deadline is hard (post and void need now < expires_at, expiry needs now ≥ expires_at, so a late sweeper never changes an outcome); `timeout_seconds` is required with pending, from 1 second to 30 days; post and void act in place (`pending_id` is unused, and the posted amount lives on the transition row); a repeated post or void gets `invalid_transition` (409, definite).
 - I6 checks that each transfer has one creating transition, leaves pending at most once and only to a final state, and has a status that matches the end of its history; that amounts stay within the reservation and the deadline was respected; and that the journal matches the history. `invariants.Check` turns off parallel query, because concurrent checks filled the container's 64 MB `/dev/shm`. Race tests (post vs void vs sweeper with the clock crossing the deadline mid-race; 20 concurrent posts and voids) pass with `-race -count=20`.
+
+## M3 — Idempotency layer (2026-11-29)
+
+- Added migration `00004_idempotency`: an `idempotency_keys` table keyed on (merchant_id, key), and nullable `idem_merchant_id`/`idem_key` columns on `transfer_transitions`. Added `internal/idempotency`:
+  - `Fingerprint`: canonical JSON, decoded with `UseNumber` so numbers never pass through float64.
+  - `Store.Begin`: insert-or-lock in one committed transaction, which returns a replay, a `Lease`, `key_reused` or `in_progress`.
+  - `Lease`: `SetRecoveryPoint`, `Complete` and `Release`, all fenced on the holder's own `locked_until`.
+  - chi middleware on all four POST routes, and a clock-driven `Cleaner` (7-day retention, `IDEMPOTENCY_CLEANUP_INTERVAL`/`_BATCH`) that ledgerd runs next to the sweeper.
+- Decisions (added to DESIGN §3/§7/§8):
+  - `response_body` is `bytea` instead of jsonb, so replay is byte-identical.
+  - Only definite responses (<500) are stored. A 5xx releases the lease, so a same-key retry runs again.
+  - An empty body equals `{}`. Until auth exists, every request belongs to the merchant `default`.
+  - The middleware buffers the response and stores it before the client sees it.
+- I4 (ledger side): the ledger records the key from the request context on each transition. The checker reports a key that touched more than one transfer, or an error-response key whose transfer ended posted or pending. Transitions from before the key's `created_at` are ignored, which allows a key to be reused after cleanup.
+- Tests:
+  - 50 concurrent identical `POST /v1/transfers` give one 201 and 49 `in_progress` (passes 20/20 with `-race -count=20`), then a byte-identical replay, one transfer and one transition.
+  - Also covered: key reuse → 422, a stored `insufficient_funds` is replayed rather than re-run, post/void retries replay their 200, a 500 is not stored, and a stalled lease holder is fenced off after takeover.

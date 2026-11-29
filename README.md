@@ -22,7 +22,7 @@ Ledgerline is a double-entry ledger and payment core written in Go on Postgres. 
 | I1 | Conservation: per currency, Σ debits = Σ credits (posted and pending) | ✅ checked |
 | I2 | Balance = history: each account's counters equal the sum of its journal entries | ✅ checked |
 | I3 | No overdraft for accounts without `allow_negative` (also a DB `CHECK`) | ✅ checked |
-| I4 | One idempotency key, at most one effect | M3 |
+| I4 | One idempotency key, at most one effect (ledger side; PSP side in M4) | ✅ checked |
 | I5 | PSP charges ↔ posted transfers, 1:1 | M4 |
 | I6 | Transfers follow the state machine; final states never change | M2 |
 | I7 | Each outbox event applied once per consumer | M5 |
@@ -50,13 +50,15 @@ Amounts are integers in minor units (paise); decimals, exponents and strings are
 
 ```sh
 # Accounts: money enters through an account allowed to go negative.
-curl -X POST localhost:8080/v1/accounts \
+# Every POST needs an Idempotency-Key: a retry with the same key replays the
+# first response byte for byte.
+curl -X POST localhost:8080/v1/accounts -H 'Idempotency-Key: acct-source-1' \
   -d '{"currency":"INR","normal_balance":"credit","allow_negative":true}'
-curl -X POST localhost:8080/v1/accounts \
+curl -X POST localhost:8080/v1/accounts -H 'Idempotency-Key: acct-wallet-1' \
   -d '{"currency":"INR","normal_balance":"credit"}'
 
 # Transfer 500.00 INR. The client chooses the ID; retrying it is safe.
-curl -X POST localhost:8080/v1/transfers -d '{
+curl -X POST localhost:8080/v1/transfers -H 'Idempotency-Key: transfer-1' -d '{
   "id": "6f1c9a52-3e0b-4d8e-9a57-0d2c1f3b8e11",
   "debit_account": "<source id>", "credit_account": "<wallet id>",
   "amount": 50000, "currency": "INR"}'
@@ -78,7 +80,13 @@ curl 'localhost:8080/v1/accounts/<wallet id>/entries?limit=100'
 
 Errors look like `{"error":"insufficient_funds","message":"…","outcome":"definite"}`. **Definite:** nothing happened; fix the input and retry with a new ID. **Indeterminate** (`500 internal`, timeouts): the effect is unknown; retry with the same ID. The full table is in [DESIGN §10](docs/DESIGN.md#10-error-semantics).
 
-The `Idempotency-Key` header on mutating routes arrives in M3.
+Every `POST` requires an `Idempotency-Key` header: 1–255 visible ASCII characters, and a missing key gets `400`.
+- A retry with the same key and request gets the stored response byte for byte.
+- A retry while the first request is still running gets `409 in_progress`. That error is indeterminate: retry later with the same key.
+- The same key with a different request gets `422 key_reused`.
+- Indeterminate failures (`5xx`) are not stored, so the retry runs again.
+
+Keys are kept for 7 days ([DESIGN §8](docs/DESIGN.md#8-idempotency-protocol)).
 
 ## Layout
 

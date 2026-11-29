@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/tharun-0106/LegderLine/internal/clock"
+	"github.com/tharun-0106/LegderLine/internal/idempotency"
 	"github.com/tharun-0106/LegderLine/internal/ledger"
 )
 
@@ -48,8 +49,14 @@ func run(ctx context.Context, getenv func(string) string, stdout io.Writer) erro
 	if err := pool.Ping(ctx); err != nil {
 		return fmt.Errorf("database ping: %w", err)
 	}
-	led := ledger.New(pool, clock.Real{}, log)
+	clk := clock.Real{}
+	led := ledger.New(pool, clk, log)
 	sweeper, err := ledger.NewSweeper(led, cfg.SweeperInterval, cfg.SweeperBatch, log)
+	if err != nil {
+		return err
+	}
+	keys := idempotency.NewStore(pool, clk, log)
+	cleaner, err := idempotency.NewCleaner(keys, cfg.IdempotencyCleanupInterval, cfg.IdempotencyCleanupBatch, log)
 	if err != nil {
 		return err
 	}
@@ -61,15 +68,16 @@ func run(ctx context.Context, getenv func(string) string, stdout io.Writer) erro
 	}
 	log.Info("listening", "addr", ln.Addr().String())
 
-	// Stop the sweeper when serve returns, for whatever reason, and wait for
-	// it before the deferred pool.Close. An expiry cut off by the cancel
-	// rolls back and is retried after restart.
-	sweepCtx, stopSweeper := context.WithCancel(ctx)
+	// Stop the workers when serve returns, for whatever reason, and wait for
+	// them before the deferred pool.Close. An expiry or cleanup cut off by
+	// the cancel rolls back and is retried after restart.
+	workCtx, stopWorkers := context.WithCancel(ctx)
 	var wg sync.WaitGroup
-	wg.Go(func() { sweeper.Run(sweepCtx) })
+	wg.Go(func() { sweeper.Run(workCtx) })
+	wg.Go(func() { cleaner.Run(workCtx) })
 	defer func() {
-		stopSweeper()
+		stopWorkers()
 		wg.Wait()
 	}()
-	return serve(ctx, ln, newRouter(led, log), cfg.ShutdownTimeout, log)
+	return serve(ctx, ln, newRouter(led, keys, log), cfg.ShutdownTimeout, log)
 }

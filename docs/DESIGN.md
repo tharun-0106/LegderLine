@@ -36,7 +36,7 @@ Must hold after every committed transaction and after every chaos run. One viola
 | I1 | **Conservation:** per currency, Σ debits_posted = Σ credits_posted and Σ debits_pending = Σ credits_pending across all accounts. | Every transfer writes one debit and one credit of the same amount in one transaction. | `invariants.Check` sums counters. |
 | I2 | **Balance = history:** each account's four counters equal the sum of its journal entries. | Counters and journal written in the same transaction. | Recompute counters from journal. |
 | I3 | **No overdraft:** for accounts without `allow_negative`, credits_posted − debits_posted − debits_pending ≥ 0 (credit-normal accounts; mirrored for debit-normal). | Check and write in the same transaction under lock / in the single writer; DB `CHECK`. | Checker + constraint. |
-| I4 | **One key, one effect:** an idempotency key yields at most one transfer and at most one PSP charge. | Unique (merchant_id, key); lease before PSP call. | Join keys, transfers, PSP mock log. |
+| I4 | **One key, one effect:** an idempotency key yields at most one transfer and at most one PSP charge. | Unique (merchant_id, key); lease before PSP call. | Join keys, transfer transitions (which record the causing key), PSP mock log. |
 | I5 | **PSP ↔ ledger 1:1:** every charge the mock PSP reports captured maps to exactly one posted transfer, and the reverse. | Post-RPC and webhook handler converge idempotently on the same final state. | Diff PSP mock log vs posted transfers. |
 | I6 | **Valid transitions only:** transfers follow the state machine; final states never change. | Conditional updates; posted rows immutable. | Scan transition history. |
 | I7 | **Exactly-once event effects:** each outbox event is applied once per consumer. | Outbox in same transaction as the change; consumer dedup table. | Compare outbox IDs with dedup tables. |
@@ -142,10 +142,10 @@ flowchart TB
 | --- | --- | --- |
 | `accounts` | Account + derived counters | `id uuid pk`, `currency char(3)`, `normal_balance text` (debit/credit), `allow_negative bool`, `debits_pending`, `debits_posted`, `credits_pending`, `credits_posted` (bigint ≥ 0), `version bigint`, `created_at` |
 | `transfers` | One row per transfer. Only `status` changes, and only from pending; a `transfers_guard` trigger enforces this. `amount` is the reserved amount for two-phase transfers. | `id uuid pk` (client-chosen), `debit_account`, `credit_account`, `amount bigint > 0`, `currency`, `status`, `pending_id uuid null` (unused: post and void act in place, §5), `timeout_seconds int null`, `expires_at` (both set exactly for two-phase), `created_at` |
-| `transfer_transitions` | History of state changes (for I6) | `transfer_id`, `from_status` (NULL when created), `to_status`, `amount` (posted amount for `→ posted`, reserved amount otherwise), `at` |
+| `transfer_transitions` | History of state changes (for I6) | `transfer_id`, `from_status` (NULL when created), `to_status`, `amount` (posted amount for `→ posted`, reserved amount otherwise), `at`, `idem_merchant_id`, `idem_key` (the idempotency key of the request that caused it; NULL for the sweeper; for I4) |
 | `journal_entries` | Append-only | `seq bigserial pk`, `transfer_id`, `account_id`, `kind` (pending_debit, pending_credit, post_debit, post_credit, release_debit, release_credit), `amount`, `prev_hash bytea`, `hash bytea` |
 | `journal_segments` | Sealed ranges | `segment_no`, `first_seq`, `last_seq`, `manifest_hash`, `sealed_at` |
-| `idempotency_keys` | One row per (merchant, key) | `merchant_id`, `key`, `request_hash`, `recovery_point`, `locked_until`, `response_code`, `response_body jsonb`, `created_at`; unique (merchant_id, key) |
+| `idempotency_keys` | One row per (merchant, key) | `merchant_id`, `key`, `request_hash`, `recovery_point`, `locked_until`, `response_code`, `response_body bytea` (exact bytes; jsonb would reorder keys), `created_at`; unique (merchant_id, key) |
 | `payments` | Business object | `id`, `merchant_id`, `amount`, `currency`, `status`, `psp_charge_id`, `pending_transfer_id`, `created_at`, `updated_at` |
 | `outbox` | Events in same tx as change | `id uuid pk`, `aggregate_id`, `type`, `payload jsonb`, `created_at`, `published_at null` |
 | `consumer_dedup` | Applied events per consumer | `consumer`, `event_id`, `applied_at`; pk (consumer, event_id) |
@@ -156,15 +156,22 @@ Guards: `CHECK (amount > 0)`, `CHECK (debit_account <> credit_account)`, unique 
 ## 8. Idempotency protocol
 
 1. Compute `request_hash` = SHA-256 of canonical JSON body + method + path.
+   Canonical: object keys sorted, no whitespace, numbers kept as their literal text (never through float64). An empty body equals `{}`. A body that isn't valid JSON is hashed raw.
 2. `INSERT ... ON CONFLICT DO NOTHING`, then `SELECT ... FOR UPDATE` the row (primary DB).
    - different `request_hash` → `422 key_reused` (definite)
    - stored response → replay it byte-for-byte with the original status code
    - `locked_until > now` → `409 in_progress` (indeterminate)
    - else take lease: `locked_until = now + 30s`
-3. Run the handler phases, updating `recovery_point` at each phase boundary.
-4. Store `response_code` + `response_body`, clear lease, commit.
+   This transaction commits before the handler runs.
+3. Run the handler phases, updating `recovery_point` at each phase boundary (`started` → … → `finished`).
+4. On a **definite** result (any status below 500), store `response_code` + `response_body` and clear the lease. On an **indeterminate** result (5xx), store nothing and clear the lease, so a retry with the same key runs again (§10 client rule).
+   Every update a lease holder makes requires `locked_until` to still equal its own lease expiry. Expiries only grow, so a holder that overran its lease and was taken over cannot store over the new holder.
 5. Recovery worker: rows with expired lease and no response → resume from `recovery_point`.
-6. Retention: 7 days, deleted by a cleanup job.
+6. Retention: 7 days, deleted by a cleanup job. Keys with a held lease are kept.
+
+The key is the `Idempotency-Key` header, 1–255 visible ASCII characters; a missing or malformed key is `400 validation_failed`. Keys are unique per merchant. Until merchants are authenticated, every request belongs to the merchant `default`.
+
+The middleware puts the key in the request context. Every transfer transition written under that context records it, which is what I4 checks: within a stored key's lifetime, the key touched at most one transfer, and a key whose stored response is an error left no money effect (every transfer it touched ended voided or expired).
 
 ## 9. API (v1)
 
