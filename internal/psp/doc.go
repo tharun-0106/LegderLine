@@ -1,3 +1,4 @@
-// Package psp defines the PSP client interface and a mock PSP with fault
-// hooks (DESIGN §11). Implemented in M4.
+// Package psp defines the PSP client interface, the PSP wire types and an
+// HTTP client. Package mock is a PSP that misbehaves on purpose
+// (DESIGN §11).
 package psp

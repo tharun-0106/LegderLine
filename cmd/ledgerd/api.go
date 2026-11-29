@@ -30,8 +30,9 @@ type ledgerService interface {
 var _ ledgerService = (*ledger.Ledger)(nil)
 
 type api struct {
-	ledger ledgerService
-	log    *slog.Logger
+	ledger   ledgerService
+	payments paymentService
+	log      *slog.Logger
 }
 
 const (

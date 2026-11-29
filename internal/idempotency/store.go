@@ -85,6 +85,38 @@ WHERE ` + leaseHeld
 
 const sqlRelease = `UPDATE idempotency_keys SET locked_until = NULL WHERE ` + leaseHeld
 
+// sqlTakeOver takes the lease of a key that has no stored response and
+// whose lease is free or has expired. Expiries only grow: the old one is
+// at or before now, the new one after it.
+const sqlTakeOver = `
+UPDATE idempotency_keys SET locked_until = $3
+WHERE merchant_id = $1 AND key = $2 AND response_code IS NULL
+  AND (locked_until IS NULL OR locked_until <= $4)
+RETURNING recovery_point`
+
+// ErrNotAvailable means TakeOver found the key finished, leased by a live
+// request, or gone.
+var ErrNotAvailable = errors.New("idempotency: key not available for takeover")
+
+// TakeOver leases (merchantID, key) for a background worker resuming an
+// unfinished request (DESIGN §8 step 5). It succeeds only if the key has no
+// stored response and no live lease; otherwise it returns ErrNotAvailable.
+// The worker continues from the lease's RecoveryPoint and ends with
+// Complete or Release, like a request.
+func (s *Store) TakeOver(ctx context.Context, merchantID, key string) (*Lease, error) {
+	now := s.clock.Now()
+	until := now.Add(LeaseDuration).Truncate(time.Microsecond)
+	var point string
+	err := s.pool.QueryRow(ctx, sqlTakeOver, merchantID, key, until, now).Scan(&point)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotAvailable
+	}
+	if err != nil {
+		return nil, internal(err, "take over key")
+	}
+	return &Lease{s: s, merchantID: merchantID, key: key, until: until, point: RecoveryPoint(point)}, nil
+}
+
 // Begin claims (merchantID, key) for a request with fingerprint hash
 // (DESIGN §8 step 2). Exactly one of its results is set:
 //   - a stored response to replay;
@@ -161,6 +193,28 @@ type Lease struct {
 // RecoveryPoint is the point reached by earlier holders of this key; a
 // request resuming after a crash continues from there.
 func (l *Lease) RecoveryPoint() RecoveryPoint { return l.point }
+
+// MerchantID is the merchant that owns the key.
+func (l *Lease) MerchantID() string { return l.merchantID }
+
+// Key is the idempotency key.
+func (l *Lease) Key() string { return l.key }
+
+// SetRecoveryPointTx records p in the caller's transaction, so that the
+// phase boundary commits atomically with the phase's own writes. It is
+// fenced like every lease update. RecoveryPoint reports p from now on; if
+// tx rolls back, the caller must abandon the lease.
+func (l *Lease) SetRecoveryPointTx(ctx context.Context, tx pgx.Tx, p RecoveryPoint) error {
+	tag, err := tx.Exec(ctx, sqlSetRecoveryPoint, l.merchantID, l.key, l.until, string(p))
+	if err != nil {
+		return internal(err, "update key")
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrLeaseLost
+	}
+	l.point = p
+	return nil
+}
 
 // SetRecoveryPoint records that the request reached p.
 func (l *Lease) SetRecoveryPoint(ctx context.Context, p RecoveryPoint) error {

@@ -195,12 +195,12 @@ func TestExpirePending(t *testing.T) {
 	tr := mustTransfer(t, l, pending(w, dst, 250, 30))
 
 	clk.Advance(30*time.Second - time.Nanosecond)
-	_, err := l.ExpireForTest(ctx, tr.ID)
+	_, err := l.Expire(ctx, tr.ID)
 	requireCode(t, err, ledger.CodeInvalidTransition)
 	require.ErrorContains(t, err, "not due until")
 
 	clk.Advance(time.Nanosecond) // exactly expires_at
-	got, err := l.ExpireForTest(ctx, tr.ID)
+	got, err := l.Expire(ctx, tr.ID)
 	require.NoError(t, err)
 	require.Equal(t, ledger.StatusExpired, got.Status)
 	require.Equal(t, int64(1000), available(t, l, w.ID))
@@ -225,7 +225,7 @@ func TestTransitionErrors(t *testing.T) {
 	late := mustTransfer(t, l, pending(w, dst, 10, 5))
 	open := mustTransfer(t, l, pending(w, dst, 100, 3600))
 	clk.Advance(5 * time.Second) // expired and late are due; open is not
-	_, err = l.ExpireForTest(ctx, expired.ID)
+	_, err = l.Expire(ctx, expired.ID)
 	require.NoError(t, err)
 
 	type op struct {
@@ -234,7 +234,7 @@ func TestTransitionErrors(t *testing.T) {
 	}
 	post := op{"post", func(id uuid.UUID) error { _, err := l.PostPending(ctx, id, 0); return err }}
 	void := op{"void", func(id uuid.UUID) error { _, err := l.VoidPending(ctx, id); return err }}
-	exp := op{"expire", func(id uuid.UUID) error { _, err := l.ExpireForTest(ctx, id); return err }}
+	exp := op{"expire", func(id uuid.UUID) error { _, err := l.Expire(ctx, id); return err }}
 
 	tests := []struct {
 		name string
@@ -330,10 +330,10 @@ func TestRaceTwoPhaseTransitions(t *testing.T) {
 		wg.Go(func() {
 			<-start
 			yield(yields[2])
-			got, err := l.ExpireForTest(ctx, tr.ID)
+			got, err := l.Expire(ctx, tr.ID)
 			if err != nil {
 				<-advanced
-				got, err = l.ExpireForTest(ctx, tr.ID)
+				got, err = l.Expire(ctx, tr.ID)
 			}
 			results <- result{ledger.StatusExpired, got, err}
 		})

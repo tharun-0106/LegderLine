@@ -33,6 +33,21 @@ type config struct {
 	// IdempotencyCleanupBatch is how many keys one cleanup statement deletes
 	// (IDEMPOTENCY_CLEANUP_BATCH, positive integer, default 1000).
 	IdempotencyCleanupBatch int
+	// PSPURL is the PSP's base URL (PSP_URL). Empty starts the in-process
+	// mock PSP on a loopback port, sending webhooks back to ledgerd.
+	PSPURL string
+	// PSPTimeout bounds each PSP call; a call that runs out is
+	// indeterminate (PSP_TIMEOUT, Go duration, default 5s).
+	PSPTimeout time.Duration
+	// PaymentHoldTimeout is how long a payment's pending transfer reserves
+	// funds (PAYMENT_HOLD_TIMEOUT, Go duration in whole seconds, default 24h).
+	PaymentHoldTimeout time.Duration
+	// RecoveryInterval is how often the recovery worker looks for stalled
+	// payments (RECOVERY_INTERVAL, Go duration, default 5s).
+	RecoveryInterval time.Duration
+	// RecoveryBatch is how many stalled payments one pass handles
+	// (RECOVERY_BATCH, positive integer, default 100).
+	RecoveryBatch int
 }
 
 const (
@@ -43,6 +58,11 @@ const (
 
 	defaultIdempotencyCleanupInterval = time.Hour
 	defaultIdempotencyCleanupBatch    = 1000
+
+	defaultPSPTimeout         = 5 * time.Second
+	defaultPaymentHoldTimeout = 24 * time.Hour
+	defaultRecoveryInterval   = 5 * time.Second
+	defaultRecoveryBatch      = 100
 )
 
 func loadConfig(getenv func(string) string) (config, error) {
@@ -55,6 +75,11 @@ func loadConfig(getenv func(string) string) (config, error) {
 
 		IdempotencyCleanupInterval: defaultIdempotencyCleanupInterval,
 		IdempotencyCleanupBatch:    defaultIdempotencyCleanupBatch,
+
+		PSPTimeout:         defaultPSPTimeout,
+		PaymentHoldTimeout: defaultPaymentHoldTimeout,
+		RecoveryInterval:   defaultRecoveryInterval,
+		RecoveryBatch:      defaultRecoveryBatch,
 	}
 	if v := getenv("LEDGERD_ADDR"); v != "" {
 		cfg.Addr = v
@@ -71,6 +96,9 @@ func loadConfig(getenv func(string) string) (config, error) {
 		{"SHUTDOWN_TIMEOUT", &cfg.ShutdownTimeout},
 		{"SWEEPER_INTERVAL", &cfg.SweeperInterval},
 		{"IDEMPOTENCY_CLEANUP_INTERVAL", &cfg.IdempotencyCleanupInterval},
+		{"PSP_TIMEOUT", &cfg.PSPTimeout},
+		{"PAYMENT_HOLD_TIMEOUT", &cfg.PaymentHoldTimeout},
+		{"RECOVERY_INTERVAL", &cfg.RecoveryInterval},
 	} {
 		v := getenv(d.name)
 		if v == "" {
@@ -91,6 +119,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 	}{
 		{"SWEEPER_BATCH", &cfg.SweeperBatch},
 		{"IDEMPOTENCY_CLEANUP_BATCH", &cfg.IdempotencyCleanupBatch},
+		{"RECOVERY_BATCH", &cfg.RecoveryBatch},
 	} {
 		v := getenv(b.name)
 		if v == "" {
@@ -102,6 +131,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		}
 		*b.dst = n
 	}
+	cfg.PSPURL = getenv("PSP_URL")
 	cfg.DatabaseURL = getenv("DATABASE_URL")
 	if cfg.DatabaseURL == "" {
 		return config{}, errors.New("DATABASE_URL: required")
