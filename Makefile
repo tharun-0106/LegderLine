@@ -7,6 +7,10 @@ SHELL := sh
 DATABASE_URL ?= postgres://ledgerline:ledgerline@localhost:55432/ledgerline?sslmode=disable
 export DATABASE_URL
 
+# docker-compose NATS with JetStream. CI uses the same port.
+NATS_URL ?= nats://localhost:4222
+export NATS_URL
+
 GOOSE_VERSION         := v3.30.2
 GOLANGCI_LINT_VERSION := v2.15.0
 

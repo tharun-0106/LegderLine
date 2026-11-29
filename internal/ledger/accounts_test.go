@@ -117,36 +117,73 @@ func TestListEntriesErrors(t *testing.T) {
 	requireInvariants(t, pool)
 }
 
-// TestJournalAppendOnly checks the trigger behind CLAUDE.md rule 3. Each
+// TestJournalAppendOnly checks the triggers behind CLAUDE.md rule 3. Each
 // statement runs in a transaction that is rolled back, so a missing trigger
-// cannot damage the shared database.
+// cannot damage the shared database. None takes a table-wide lock on the
+// journal.
 func TestJournalAppendOnly(t *testing.T) {
 	t.Parallel()
 	l, pool := newLedger(t)
 	ctx := context.Background()
 	tr := mustTransfer(t, l, transfer(source(t, l), wallet(t, l), 10))
 
-	tests := []struct {
+	requireRejected := func(t *testing.T, err error, stmt string) {
+		t.Helper()
+		var pgErr *pgconn.PgError
+		require.True(t, errors.As(err, &pgErr), "expected the trigger to reject %q, got %v", stmt, err)
+		require.Equal(t, "42501", pgErr.Code)
+		require.Contains(t, pgErr.Message, "append-only")
+	}
+	for _, tc := range []struct {
 		name string
 		stmt string
-		args []any
 	}{
-		{"update", `UPDATE journal_entries SET amount = amount + 1 WHERE transfer_id = $1`, []any{tr.ID}},
-		{"delete", `DELETE FROM journal_entries WHERE transfer_id = $1`, []any{tr.ID}},
-		{"truncate", `TRUNCATE journal_entries`, nil},
-	}
-	for _, tc := range tests {
+		{"update", `UPDATE journal_entries SET amount = amount + 1 WHERE transfer_id = $1`},
+		{"delete", `DELETE FROM journal_entries WHERE transfer_id = $1`},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tx, err := pool.Begin(ctx)
 			require.NoError(t, err)
 			defer func() { _ = tx.Rollback(ctx) }()
-			_, err = tx.Exec(ctx, tc.stmt, tc.args...)
-			var pgErr *pgconn.PgError
-			require.True(t, errors.As(err, &pgErr), "expected the trigger to reject %q, got %v", tc.stmt, err)
-			require.Equal(t, "42501", pgErr.Code)
-			require.Contains(t, pgErr.Message, "append-only")
+			_, err = tx.Exec(ctx, tc.stmt, tr.ID)
+			requireRejected(t, err, tc.stmt)
 		})
 	}
+
+	// A real TRUNCATE journal_entries takes ACCESS EXCLUSIVE before the
+	// trigger fires. Queued behind any running invariant check, it would
+	// stall every reader and writer of the journal in every package sharing
+	// the database (and under load it never gets the lock). So check the two
+	// halves without that lock: the catalog says the append-only function
+	// fires BEFORE TRUNCATE on journal_entries, and the same function rejects
+	// a TRUNCATE of a scratch table.
+	t.Run("truncate", func(t *testing.T) {
+		tx, err := pool.Begin(ctx)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback(ctx) }()
+		var installed int
+		require.NoError(t, tx.QueryRow(ctx, `
+			SELECT count(*) FROM pg_trigger
+			WHERE tgrelid = 'public.journal_entries'::regclass
+			  AND tgfoid = 'journal_entries_append_only'::regproc
+			  AND tgenabled = 'O'            -- enabled
+			  AND tgtype & 2 = 2             -- BEFORE
+			  AND tgtype & 32 = 32           -- TRUNCATE
+			  AND tgtype & 1 = 0             -- FOR EACH STATEMENT`).Scan(&installed))
+		require.Equal(t, 1, installed, "journal_entries has no enabled BEFORE TRUNCATE append-only trigger")
+
+		for _, stmt := range []string{
+			`CREATE TEMP TABLE journal_truncate_probe (x int)`,
+			`CREATE TRIGGER probe BEFORE TRUNCATE ON journal_truncate_probe
+			 FOR EACH STATEMENT EXECUTE FUNCTION journal_entries_append_only()`,
+		} {
+			_, err = tx.Exec(ctx, stmt)
+			require.NoError(t, err, stmt)
+		}
+		_, err = tx.Exec(ctx, `TRUNCATE journal_truncate_probe`)
+		requireRejected(t, err, "TRUNCATE")
+		require.ErrorContains(t, err, "TRUNCATE is not allowed")
+	})
 
 	var n int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM journal_entries WHERE transfer_id = $1`, tr.ID).Scan(&n))

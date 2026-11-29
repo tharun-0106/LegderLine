@@ -13,11 +13,15 @@ import (
 	"syscall"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/tharun-0106/LegderLine/internal/clock"
 	"github.com/tharun-0106/LegderLine/internal/faults"
 	"github.com/tharun-0106/LegderLine/internal/idempotency"
 	"github.com/tharun-0106/LegderLine/internal/ledger"
+	"github.com/tharun-0106/LegderLine/internal/notifications"
+	"github.com/tharun-0106/LegderLine/internal/outbox"
 	"github.com/tharun-0106/LegderLine/internal/payments"
 	"github.com/tharun-0106/LegderLine/internal/psp"
 	"github.com/tharun-0106/LegderLine/internal/psp/mock"
@@ -94,20 +98,78 @@ func run(ctx context.Context, getenv func(string) string, stdout io.Writer) erro
 		return err
 	}
 
+	var eventWorkers []func(context.Context)
+	if cfg.NATSURL == "" {
+		log.Warn("NATS_URL is empty: no outbox relay or consumer runs; events wait in the outbox")
+	} else {
+		workers, closeNATS, err := startEvents(ctx, cfg, pool, clk, log)
+		if err != nil {
+			_ = ln.Close()
+			return err
+		}
+		defer closeNATS() // after the workers below have stopped
+		eventWorkers = workers
+	}
+
 	// Stop the workers when serve returns, for whatever reason, and wait for
-	// them before the deferred pool.Close. An expiry, cleanup or recovery
-	// cut off by the cancel rolls back and is retried after restart.
+	// them before the deferred pool.Close. An expiry, cleanup, recovery,
+	// relay pass or consumed event cut off by the cancel rolls back and is
+	// retried after restart.
 	workCtx, stopWorkers := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() { sweeper.Run(workCtx) })
 	wg.Go(func() { cleaner.Run(workCtx) })
 	wg.Go(func() { recovery.Run(workCtx) })
+	for _, w := range eventWorkers {
+		wg.Go(func() { w(workCtx) })
+	}
 	defer func() {
 		stopWorkers()
 		wg.Wait()
 	}()
 	h := newRouterWith(routerConfig{ledger: led, keys: keys, payments: pay, log: log})
 	return serve(ctx, ln, h, cfg.ShutdownTimeout, log)
+}
+
+// startEvents connects to NATS, makes sure the event stream exists, and
+// returns the outbox relay and the notifications consumer as workers, plus
+// a function that closes the connection. NATS must be reachable at start;
+// later outages are retried by the client and the relay (DESIGN §4).
+func startEvents(ctx context.Context, cfg config, pool *pgxpool.Pool, clk clock.Clock, log *slog.Logger) ([]func(context.Context), func(), error) {
+	nc, err := nats.Connect(cfg.NATSURL, nats.Name("ledgerd"), nats.MaxReconnects(-1))
+	if err != nil {
+		return nil, nil, fmt.Errorf("nats: %w", err)
+	}
+	fail := func(err error) ([]func(context.Context), func(), error) {
+		nc.Close()
+		return nil, nil, err
+	}
+	js, err := jetstream.New(nc)
+	if err != nil {
+		return fail(fmt.Errorf("jetstream: %w", err))
+	}
+	stream, err := outbox.EnsureStream(ctx, js, cfg.OutboxStream, cfg.OutboxSubjectPrefix)
+	if err != nil {
+		return fail(err)
+	}
+	relay, err := outbox.NewRelay(pool, outbox.NewJetStreamPublisher(js), clk, faults.Noop{},
+		log.With("component", "outbox_relay"), outbox.RelayOptions{
+			SubjectPrefix: cfg.OutboxSubjectPrefix, Interval: cfg.OutboxRelayInterval,
+			Batch: cfg.OutboxRelayBatch, ClaimTimeout: cfg.OutboxClaimTimeout,
+		})
+	if err != nil {
+		return fail(err)
+	}
+	cons, err := notifications.Subscribe(ctx, stream, cfg.OutboxSubjectPrefix)
+	if err != nil {
+		return fail(err)
+	}
+	h := notifications.NewHandler(pool, clk, log.With("component", "notifications"))
+	log.Info("outbox relay and notifications consumer started", "stream", cfg.OutboxStream)
+	return []func(context.Context){
+		relay.Run,
+		func(ctx context.Context) { h.Run(ctx, cons, outbox.ConsumeOptions{}) },
+	}, nc.Close, nil
 }
 
 // startMockPSP serves the in-process mock PSP (DESIGN §11) on a loopback
