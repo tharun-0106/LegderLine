@@ -1,0 +1,39 @@
+# Ledgerline Makefile. Recipes are POSIX sh: on Windows run from Git Bash or
+# with GNU make that can find sh.exe.
+SHELL := sh
+.DEFAULT_GOAL := help
+
+# Matches docker-compose.yml (host port 55432). CI overrides it.
+DATABASE_URL ?= postgres://ledgerline:ledgerline@localhost:55432/ledgerline?sslmode=disable
+export DATABASE_URL
+
+GOOSE_VERSION         := v3.30.2
+GOLANGCI_LINT_VERSION := v2.15.0
+
+# Only the Postgres driver is needed; skip goose's other drivers.
+GOOSE_TAGS := no_clickhouse no_libsql no_mssql no_mysql no_sqlite3 no_vertica no_ydb
+GOOSE      := go run -tags '$(GOOSE_TAGS)' github.com/pressly/goose/v3/cmd/goose@$(GOOSE_VERSION)
+GOLANGCI   := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+
+.PHONY: help up down migrate test lint run
+
+help: ## List targets
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
+
+up: ## Start postgres + nats and wait until healthy
+	docker compose up -d --wait
+
+down: ## Stop postgres + nats
+	docker compose down
+
+migrate: ## Apply migrations to DATABASE_URL
+	$(GOOSE) -dir migrations postgres "$(DATABASE_URL)" up
+
+test: ## Unit + integration tests with the race detector
+	go test -race -count=1 ./...
+
+lint: ## golangci-lint
+	$(GOLANGCI) run ./...
+
+run: ## Run ledgerd
+	go run ./cmd/ledgerd
