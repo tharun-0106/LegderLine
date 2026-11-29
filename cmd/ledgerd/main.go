@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -48,6 +49,10 @@ func run(ctx context.Context, getenv func(string) string, stdout io.Writer) erro
 		return fmt.Errorf("database ping: %w", err)
 	}
 	led := ledger.New(pool, clock.Real{}, log)
+	sweeper, err := ledger.NewSweeper(led, cfg.SweeperInterval, cfg.SweeperBatch, log)
+	if err != nil {
+		return err
+	}
 
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "tcp", cfg.Addr)
@@ -55,5 +60,16 @@ func run(ctx context.Context, getenv func(string) string, stdout io.Writer) erro
 		return fmt.Errorf("listen %s: %w", cfg.Addr, err)
 	}
 	log.Info("listening", "addr", ln.Addr().String())
+
+	// Stop the sweeper when serve returns, for whatever reason, and wait for
+	// it before the deferred pool.Close. An expiry cut off by the cancel
+	// rolls back and is retried after restart.
+	sweepCtx, stopSweeper := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Go(func() { sweeper.Run(sweepCtx) })
+	defer func() {
+		stopSweeper()
+		wg.Wait()
+	}()
 	return serve(ctx, ln, newRouter(led, log), cfg.ShutdownTimeout, log)
 }

@@ -27,7 +27,7 @@ func TestCreateTransferPosts(t *testing.T) {
 	require.True(t, created)
 	require.Equal(t, ledger.Transfer{
 		ID: n.ID, DebitAccount: src.ID, CreditAccount: w.ID, Amount: 1500,
-		Currency: "INR", Status: ledger.StatusPosted, CreatedAt: epoch,
+		Currency: "INR", Status: ledger.StatusPosted, PostedAmount: 1500, CreatedAt: epoch,
 	}, tr)
 
 	gotW, err := l.GetAccount(ctx, w.ID)
