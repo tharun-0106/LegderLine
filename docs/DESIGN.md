@@ -196,6 +196,9 @@ Every error body: `{"error": "<code>", "message": "...", "outcome": "definite" |
 | `psp_declined` | 402 | definite |
 | `psp_timeout` | 504 | indeterminate |
 | `internal` | 500 | indeterminate |
+| `exists_with_different_fields` | 409 | definite |
+
+`exists_with_different_fields`: a client-chosen transfer ID was reused with different fields. Re-sending the same ID with the same fields returns the original transfer with `200` (the first create returns `201`). Rejected transfers are not stored, so their ID stays free.
 
 Client rule: definite → safe to retry with a **new** key after fixing input; indeterminate → retry with the **same** key.
 

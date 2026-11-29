@@ -19,15 +19,15 @@ Build in order. Each milestone is one Claude Code session (`/milestone M<n>`), o
 
 ## M1 — Ledger core (single-phase)
 
-- [ ] Migrations: `accounts`, `transfers`, `transfer_transitions`, `journal_entries` (hash columns nullable for now), append-only trigger
-- [ ] `ledger.CreateAccount`, `ledger.GetAccount` (posted, pending, available)
-- [ ] `ledger.CreateTransfer` single-phase, rowlock write path: lock both accounts in ascending ID order, check I3, write counters + journal in one tx
-- [ ] Client-chosen transfer IDs: same ID + same fields → return existing; same ID + different fields → `exists_with_different_fields` error
-- [ ] Domain errors with `outcome` (DESIGN §10)
-- [ ] `internal/invariants.Check` for I1, I2, I3
-- [ ] HTTP: `POST /v1/accounts`, `GET /v1/accounts/{id}`, `POST /v1/transfers`, `GET /v1/accounts/{id}/entries` (no idempotency middleware yet)
-- [ ] Test: 1,000 concurrent random transfers across 10 accounts with `-race`; invariants hold; no deadlocks
-- [ ] Test: overdraft attempts under concurrency never succeed
+- [x] Migrations: `accounts`, `transfers`, `transfer_transitions`, `journal_entries` (hash columns nullable for now), append-only trigger
+- [x] `ledger.CreateAccount`, `ledger.GetAccount` (posted, pending, available)
+- [x] `ledger.CreateTransfer` single-phase, rowlock write path: lock both accounts in ascending ID order, check I3, write counters + journal in one tx
+- [x] Client-chosen transfer IDs: same ID + same fields → return existing; same ID + different fields → `exists_with_different_fields` error
+- [x] Domain errors with `outcome` (DESIGN §10)
+- [x] `internal/invariants.Check` for I1, I2, I3
+- [x] HTTP: `POST /v1/accounts`, `GET /v1/accounts/{id}`, `POST /v1/transfers`, `GET /v1/accounts/{id}/entries` (no idempotency middleware yet)
+- [x] Test: 1,000 concurrent random transfers across 10 accounts with `-race`; invariants hold; no deadlocks
+- [x] Test: overdraft attempts under concurrency never succeed
 
 **Done when:** concurrency tests pass 20 runs in a row (`go test -count=20`).
 

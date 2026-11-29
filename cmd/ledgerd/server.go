@@ -19,9 +19,21 @@ const (
 	idleTimeout       = 60 * time.Second
 )
 
-func newRouter() http.Handler {
+// newRouter wires the HTTP API (DESIGN §9) to l. The /healthz route does not
+// use l, so tests of it may pass nil.
+func newRouter(l ledgerService, log *slog.Logger) http.Handler {
+	a := &api{ledger: l, log: log}
 	r := chi.NewRouter()
+	r.NotFound(a.notFound)
+	r.MethodNotAllowed(a.methodNotAllowed)
 	r.Get("/healthz", handleHealthz)
+	r.Route("/v1", func(r chi.Router) {
+		// Idempotency-Key middleware wraps the mutating routes from M3.
+		r.Post("/accounts", a.createAccount)
+		r.Get("/accounts/{id}", a.getAccount)
+		r.Get("/accounts/{id}/entries", a.listEntries)
+		r.Post("/transfers", a.createTransfer)
+	})
 	return r
 }
 

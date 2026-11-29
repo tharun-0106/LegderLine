@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -14,6 +15,10 @@ type config struct {
 	LogLevel slog.Level
 	// ShutdownTimeout bounds graceful shutdown (SHUTDOWN_TIMEOUT, Go duration, default 10s).
 	ShutdownTimeout time.Duration
+	// DatabaseURL is the Postgres connection string (DATABASE_URL, required).
+	// pgxpool options such as pool_max_conns may be given as URL parameters.
+	// It contains credentials, so it is never logged.
+	DatabaseURL string
 }
 
 const (
@@ -44,6 +49,10 @@ func loadConfig(getenv func(string) string) (config, error) {
 			return config{}, fmt.Errorf("SHUTDOWN_TIMEOUT: must be positive, got %s", d)
 		}
 		cfg.ShutdownTimeout = d
+	}
+	cfg.DatabaseURL = getenv("DATABASE_URL")
+	if cfg.DatabaseURL == "" {
+		return config{}, errors.New("DATABASE_URL: required")
 	}
 	return cfg, nil
 }
