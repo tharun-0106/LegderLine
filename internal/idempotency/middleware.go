@@ -77,7 +77,7 @@ func Middleware(cfg Config) func(http.Handler) http.Handler {
 			}
 
 			rec := &recorder{header: make(http.Header)}
-			r2 := r.WithContext(ledger.WithIdempotencyKey(ctx, merchant, key))
+			r2 := r.WithContext(WithLease(ledger.WithIdempotencyKey(ctx, merchant, key), lease))
 			r2.Body = io.NopCloser(bytes.NewReader(body))
 			next.ServeHTTP(rec, r2)
 			status := rec.statusCode()
@@ -107,6 +107,21 @@ func Middleware(cfg Config) func(http.Handler) http.Handler {
 			_, _ = w.Write(rec.body.Bytes())
 		})
 	}
+}
+
+type leaseCtx struct{}
+
+// WithLease returns a copy of ctx carrying lease. The middleware sets it,
+// so a handler with several phases can record recovery points (DESIGN §8
+// step 3).
+func WithLease(ctx context.Context, lease *Lease) context.Context {
+	return context.WithValue(ctx, leaseCtx{}, lease)
+}
+
+// LeaseFrom returns the lease set by WithLease, if any.
+func LeaseFrom(ctx context.Context) (*Lease, bool) {
+	l, ok := ctx.Value(leaseCtx{}).(*Lease)
+	return l, ok && l != nil
 }
 
 func validateKey(key string) error {

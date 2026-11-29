@@ -37,7 +37,7 @@ Must hold after every committed transaction and after every chaos run. One viola
 | I2 | **Balance = history:** each account's four counters equal the sum of its journal entries. | Counters and journal written in the same transaction. | Recompute counters from journal. |
 | I3 | **No overdraft:** for accounts without `allow_negative`, credits_posted − debits_posted − debits_pending ≥ 0 (credit-normal accounts; mirrored for debit-normal). | Check and write in the same transaction under lock / in the single writer; DB `CHECK`. | Checker + constraint. |
 | I4 | **One key, one effect:** an idempotency key yields at most one transfer and at most one PSP charge. | Unique (merchant_id, key); lease before PSP call. | Join keys, transfer transitions (which record the causing key), PSP mock log. |
-| I5 | **PSP ↔ ledger 1:1:** every charge the mock PSP reports captured maps to exactly one posted transfer, and the reverse. | Post-RPC and webhook handler converge idempotently on the same final state. | Diff PSP mock log vs posted transfers. |
+| I5 | **PSP ↔ ledger 1:1:** every charge the mock PSP reports captured maps to exactly one posted transfer, and the reverse. | Post-RPC and webhook handler converge idempotently on the same final state. | Always: payment status agrees with its transfer. With the mock's charge log (`WithPSPCharges`): diff the log vs payments; a captured charge whose payment is still pending is in flight, not a violation. "Nothing stuck pending once recovery ran" is checked by the caller. |
 | I6 | **Valid transitions only:** transfers follow the state machine; final states never change. | Conditional updates; posted rows immutable. | Scan transition history. |
 | I7 | **Exactly-once event effects:** each outbox event is applied once per consumer. | Outbox in same transaction as the change; consumer dedup table. | Compare outbox IDs with dedup tables. |
 | I8 | **Tamper evidence:** journal hash chain and sealed segment manifests verify end to end. | hash = SHA-256(prev_hash ‖ canonical entry); sealed manifests. | `ledgerctl verify`. |
@@ -123,12 +123,22 @@ flowchart TB
     verify -->|reads state| pg
 ```
 
+### Payments
+
+- **States:** `pending → succeeded | failed`, forward-only (a `payments_guard` trigger plus conditional `UPDATE … WHERE status = 'pending'`). `succeeded` ⇔ the transfer is posted for the full amount; `failed` ⇔ it is voided (declined) or expired (the hold ran out with no charge at the PSP).
+- **Keys:** the client's `Idempotency-Key` yields one payment; the payment is charged at the PSP under its own ID, which is unique forever. So one key → one payment → one PSP key → one charge.
+- **Hold:** the pending transfer reserves the amount for `PAYMENT_HOLD_TIMEOUT` (default 24h), far longer than settling takes. If the hold expires and the PSP later reports a capture, it cannot be posted; this is logged and I5 reports it (refunds are out of scope).
+- **Lock order:** every settling path locks the payment row (`FOR UPDATE OF p`) before the ledger takes account locks. The sweeper never touches payments, so no lock cycle exists.
+- **PSP errors:** a `declined` answer is definite. A timeout, transport error, 5xx or unexpected response is indeterminate and never treated as a decline.
+
 **A payment, end to end**
 1. Client sends `POST /v1/payments` with `Idempotency-Key`. Middleware takes a lease or replays the stored response.
-2. **Pre-RPC (tx 1):** create payment + pending transfer (reserves funds); `recovery_point = pending_created`.
+2. **Pre-RPC (tx 1):** create payment + pending transfer (reserves funds); `recovery_point = pending_created`, written by the lease's fenced update in the same transaction. A request whose lease is at `pending_created` resumes the newest payment for its key from step 3.
 3. **RPC (no tx):** charge mock PSP with the same key.
-4. **Post-RPC (tx 2):** success → post transfer; definite decline → void; indeterminate → leave pending for recovery. Write outbox event, store response, release lease.
+4. **Post-RPC (tx 2):** success → post transfer; definite decline → void; indeterminate → leave pending for recovery (`504 psp_timeout`). Write outbox event (M5). The middleware then stores the response (or releases the lease on 5xx) right after tx 2. A crash in between is safe: a same-key retry resumes, finds the payment final and renders the same result.
 5. Timeouts are settled later by webhook or recovery worker; webhook dedup makes both paths safe together.
+   - **Recovery worker:** picks pending payments whose key has no live lease and takes the lease over (fenced). It asks `GET /charges/{key}`; if the PSP has no charge, it re-sends the idempotent `POST /charges` (a delayed original is deduped by the PSP on the key). It settles, then releases the lease without storing a response, so the client's next same-key retry renders the final payment. If the hold already expired with no charge, it marks the payment failed without charging.
+   - **Webhook:** locks the payment and inserts `psp_events` (`ON CONFLICT DO NOTHING`; a conflict is a duplicate). It then applies `charge.succeeded`/`charge.failed` to a pending payment. `charge.pending`, and any event for a final payment, is recorded and ignored; a contradicting final event is logged.
 6. Outbox relay publishes to NATS; each consumer applies an event once via its dedup table.
 
 ### Write paths (hot-account experiment)
@@ -146,7 +156,7 @@ flowchart TB
 | `journal_entries` | Append-only | `seq bigserial pk`, `transfer_id`, `account_id`, `kind` (pending_debit, pending_credit, post_debit, post_credit, release_debit, release_credit), `amount`, `prev_hash bytea`, `hash bytea` |
 | `journal_segments` | Sealed ranges | `segment_no`, `first_seq`, `last_seq`, `manifest_hash`, `sealed_at` |
 | `idempotency_keys` | One row per (merchant, key) | `merchant_id`, `key`, `request_hash`, `recovery_point`, `locked_until`, `response_code`, `response_body bytea` (exact bytes; jsonb would reorder keys), `created_at`; unique (merchant_id, key) |
-| `payments` | Business object | `id`, `merchant_id`, `amount`, `currency`, `status`, `psp_charge_id`, `pending_transfer_id`, `created_at`, `updated_at` |
+| `payments` | Business object. Only `status` (pending → succeeded/failed), `psp_charge_id` and `updated_at` change; a `payments_guard` trigger enforces this. | `id uuid pk` (server-generated; also the PSP key), `merchant_id`, `idempotency_key` (of the creating request), `amount`, `currency`, `status`, `psp_charge_id`, `pending_transfer_id` (unique), `created_at`, `updated_at` |
 | `outbox` | Events in same tx as change | `id uuid pk`, `aggregate_id`, `type`, `payload jsonb`, `created_at`, `published_at null` |
 | `consumer_dedup` | Applied events per consumer | `consumer`, `event_id`, `applied_at`; pk (consumer, event_id) |
 | `psp_events` | Webhook dedup | `psp_event_id pk`, `payment_id`, `type`, `received_at` |
@@ -163,10 +173,10 @@ Guards: `CHECK (amount > 0)`, `CHECK (debit_account <> credit_account)`, unique 
    - `locked_until > now` → `409 in_progress` (indeterminate)
    - else take lease: `locked_until = now + 30s`
    This transaction commits before the handler runs.
-3. Run the handler phases, updating `recovery_point` at each phase boundary (`started` → … → `finished`).
+3. Run the handler phases, updating `recovery_point` at each phase boundary (`started` → … → `finished`). Payments use `started` → `pending_created` (set in Pre-RPC's transaction) → `finished`. The middleware passes the lease to the handler in the request context.
 4. On a **definite** result (any status below 500), store `response_code` + `response_body` and clear the lease. On an **indeterminate** result (5xx), store nothing and clear the lease, so a retry with the same key runs again (§10 client rule).
    Every update a lease holder makes requires `locked_until` to still equal its own lease expiry. Expiries only grow, so a holder that overran its lease and was taken over cannot store over the new holder.
-5. Recovery worker: rows with expired lease and no response → resume from `recovery_point`.
+5. Recovery worker: rows with expired lease and no response → take the lease over and resume from `recovery_point` (for payments, see §6).
 6. Retention: 7 days, deleted by a cleanup job. Keys with a held lease are kept.
 
 The key is the `Idempotency-Key` header, 1–255 visible ASCII characters; a missing or malformed key is `400 validation_failed`. Keys are unique per merchant. Until merchants are authenticated, every request belongs to the merchant `default`.
@@ -182,9 +192,9 @@ The middleware puts the key in the request context. Every transfer transition wr
 | `POST /v1/transfers` | Create transfer, posted or pending (`pending: true`, `timeout_seconds`) |
 | `POST /v1/transfers/{id}/post` | Capture pending transfer. Body is optional: `{"amount": n}` with 1 ≤ n ≤ reserved. An empty body or `{}` posts the full amount. Returns 200. |
 | `POST /v1/transfers/{id}/void` | Release pending transfer. Body is empty or `{}`. Returns 200. |
-| `POST /v1/payments` | Reserve, charge PSP, post or void |
+| `POST /v1/payments` | Reserve, charge PSP, post or void. Body: `{"amount", "currency", "debit_account", "credit_account"}`. Returns `201` with the succeeded payment, `402 psp_declined` (transfer voided), `504 psp_timeout` (payment pending: retry with the same key, which resumes it) or `422 insufficient_funds` (no payment created). |
 | `GET /v1/payments/{id}` | Payment status |
-| `POST /v1/webhooks/psp` | PSP webhook receiver |
+| `POST /v1/webhooks/psp` | PSP webhook receiver. Body: `{"id", "type", "charge": {"id", "key", "amount", "currency", "status"}}`, with type `charge.pending`, `charge.succeeded` or `charge.failed`. The PSP sends its event ID as `Idempotency-Key`; webhook keys belong to the merchant `psp`. Returns `200 {"result": "applied" \| "ignored" \| "duplicate"}`, or `404` for an unknown payment. No signature check (non-goal). |
 | `GET /v1/accounts/{id}/entries` | Journal entries, cursor-paginated |
 | `GET /healthz` | Liveness |
 
@@ -215,8 +225,12 @@ Client rule: definite → safe to retry with a **new** key after fixing input; i
 
 In-process HTTP server (`internal/psp/mock`) with:
 - `POST /charges` (idempotent on our key), `GET /charges/{key}`, webhook sender to `/v1/webhooks/psp`
-- A charge log (source of truth for I4/I5 checks)
-- Fault config per request, driven by `faults.Injector`: latency, timeout before/after charging, 500 after success, decline, duplicate webhook, delayed webhook, out-of-order webhook
+- A charge log (source of truth for I4/I5 checks), passed to `invariants.Check` with `WithPSPCharges`
+- Fault config per request, driven by `faults.Injector`: latency, timeout before/after charging, 500 after success, decline, duplicate webhook, delayed webhook, out-of-order webhook (a stale `charge.pending` after the final event), webhook before the charge response
+- Charge IDs are `ch_<key>` and event IDs `evt_<charge id>_<type>`, so a redelivered event keeps its ID
+- `ledgerd` starts it on a loopback port when `PSP_URL` is empty
+
+`faults.Seeded(seed, config)` decides each fault from (seed, point, request id, nth arrival) with its own seeded `*rand.Rand`. So a seed fixes the schedule per request, whatever the goroutine order.
 
 ## 12. Metrics to publish (docs/RESULTS.md)
 
