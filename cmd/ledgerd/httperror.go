@@ -49,6 +49,11 @@ func (a *api) writeError(w http.ResponseWriter, r *http.Request, err error, logA
 	writeErrorBody(w, status, code, msg)
 }
 
+// writeErrorNoAttrs is writeError with the signature middleware expects.
+func (a *api) writeErrorNoAttrs(w http.ResponseWriter, r *http.Request, err error) {
+	a.writeError(w, r, err)
+}
+
 func writeErrorBody(w http.ResponseWriter, status int, code ledger.Code, msg string) {
 	writeJSON(w, status, errorBody{Error: code, Message: msg, Outcome: code.Outcome()})
 }

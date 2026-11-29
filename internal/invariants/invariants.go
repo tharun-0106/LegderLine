@@ -87,7 +87,7 @@ WHERE NOT allow_negative
 ORDER BY id
 LIMIT 50`
 
-// Check verifies the invariants implemented so far (I1, I2, I3, I6) against a
+// Check verifies the invariants implemented so far (I1, I2, I3, I4, I6) against a
 // consistent snapshot of the database. It returns Violations if any is
 // broken, another error if the check itself failed, and nil otherwise.
 // It is safe to run while other transactions write.
@@ -117,6 +117,7 @@ func CheckTx(ctx context.Context, tx pgx.Tx) error {
 		{"I1", checkI1},
 		{"I2", checkI2},
 		{"I3", checkI3},
+		{"I4", checkI4},
 		{"I6", checkI6},
 	}
 	for _, c := range checks {

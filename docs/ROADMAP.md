@@ -46,14 +46,14 @@ Build in order. Each milestone is one Claude Code session (`/milestone M<n>`), o
 
 ## M3 — Idempotency layer
 
-- [ ] Migration: `idempotency_keys`
-- [ ] `internal/idempotency` store: fingerprint, insert-or-lock, lease, recovery points, stored response
-- [ ] chi middleware applied to every mutating route; `Idempotency-Key` required (400 if missing)
-- [ ] Responses: replay, `409 in_progress`, `422 key_reused`
-- [ ] Cleanup job for keys older than 7 days (uses Clock)
-- [ ] Invariant I4 (ledger side)
-- [ ] Test: 50 concurrent identical requests → exactly one transfer, all others replay or 409
-- [ ] Test: same key, different body → 422; replay returns identical status + body bytes
+- [x] Migration: `idempotency_keys`
+- [x] `internal/idempotency` store: fingerprint, insert-or-lock, lease, recovery points, stored response
+- [x] chi middleware applied to every mutating route; `Idempotency-Key` required (400 if missing)
+- [x] Responses: replay, `409 in_progress`, `422 key_reused`
+- [x] Cleanup job for keys older than 7 days (uses Clock)
+- [x] Invariant I4 (ledger side)
+- [x] Test: 50 concurrent identical requests → exactly one transfer, all others replay or 409
+- [x] Test: same key, different body → 422; replay returns identical status + body bytes
 
 **Done when:** I4 holds under the concurrent-duplicate test with `-count=20`.
 

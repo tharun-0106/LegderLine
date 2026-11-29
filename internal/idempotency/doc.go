@@ -1,3 +1,3 @@
-// Package idempotency provides the Idempotency-Key store and HTTP middleware
-// (DESIGN §8). Implemented in M3.
+// Package idempotency provides the Idempotency-Key store, HTTP middleware
+// and cleanup job (DESIGN §8).
 package idempotency
