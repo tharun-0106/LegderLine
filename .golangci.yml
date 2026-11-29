@@ -1,0 +1,54 @@
+version: "2"
+
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - gosec
+    - revive
+    - forbidigo
+  settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        # CLAUDE.md rule 6: time and randomness come through injected
+        # interfaces (clock.Clock, seeded *rand.Rand).
+        - pattern: ^time\.(Now|Since|Until|Sleep|After|Tick|NewTimer|NewTicker|AfterFunc)$
+          pkg: ^time$
+          msg: use the injected clock.Clock (internal/clock)
+        # Global math/rand functions only; *rand.Rand and its constructors are allowed.
+        - pattern: ^rand\.(Int\w*|Uint\w*|Float\w*|ExpFloat64|NormFloat64|N|Perm|Shuffle|Read|Seed)$
+          pkg: ^math/rand(/v2)?$
+          msg: use an injected, seeded *rand.Rand
+    revive:
+      rules:
+        - name: exported
+        - name: package-comments
+        - name: var-naming
+        - name: indent-error-flow
+        - name: error-strings
+        - name: errorf
+        - name: context-as-argument
+        - name: unused-parameter
+  exclusions:
+    presets:
+      - std-error-handling
+    rules:
+      # Rule 6 applies to internal/ only. internal/clock is the one place that
+      # wraps package time, and cmd/, tests, chaos/ and bench/ may use real time.
+      # Paths are matched with either separator so the rules also work on Windows.
+      - linters: [forbidigo]
+        path-except: '(^|[/\\])internal[/\\]'
+      - linters: [forbidigo]
+        path: '(^|[/\\])internal[/\\]clock[/\\]'
+      - linters: [forbidigo]
+        path: _test\.go$
+      # G404 flags every math/rand use, including the seeded *rand.Rand that
+      # rule 6 requires for reproducible fault schedules. Global math/rand
+      # functions are already banned by forbidigo above.
+      - linters: [gosec]
+        text: G404
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

@@ -1,0 +1,64 @@
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+# go.mod sets the language floor (1.24) for our code, but the pinned tools
+# (goose v3.30.2 needs Go >= 1.26) are built with `go run`, so CI uses the
+# current stable Go rather than the go.mod version.
+env:
+  GO_VERSION: stable
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.15.0
+
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ledgerline
+          POSTGRES_PASSWORD: ledgerline
+          POSTGRES_DB: ledgerline
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ledgerline -d ledgerline"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      DATABASE_URL: postgres://ledgerline:ledgerline@localhost:5432/ledgerline?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      # GitHub service containers cannot pass server args, so JetStream (-js)
+      # could not be enabled there; start NATS as a plain container instead.
+      - name: Start NATS (JetStream)
+        run: |
+          docker run -d --name nats -p 4222:4222 -p 8222:8222 nats:2.10-alpine -js -m 8222
+          for i in $(seq 1 30); do
+            curl -fsS 'http://localhost:8222/healthz?js-enabled-only=true' && exit 0
+            sleep 1
+          done
+          docker logs nats
+          exit 1
+      - run: make migrate
+      - run: make test
