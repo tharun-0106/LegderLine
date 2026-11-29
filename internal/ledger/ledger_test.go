@@ -130,6 +130,13 @@ func TestNewTransferValidate(t *testing.T) {
 		{"zero amount", with(func(n *NewTransfer) { n.Amount = 0 }), "amount"},
 		{"negative amount", with(func(n *NewTransfer) { n.Amount = -5 }), "amount"},
 		{"bad currency", with(func(n *NewTransfer) { n.Currency = "rupees" }), "currency"},
+		{"pending", with(func(n *NewTransfer) { n.Pending, n.TimeoutSeconds = true, 60 }), ""},
+		{"pending min timeout", with(func(n *NewTransfer) { n.Pending, n.TimeoutSeconds = true, 1 }), ""},
+		{"pending max timeout", with(func(n *NewTransfer) { n.Pending, n.TimeoutSeconds = true, MaxTimeoutSeconds }), ""},
+		{"pending without timeout", with(func(n *NewTransfer) { n.Pending = true }), "timeout_seconds must be between"},
+		{"pending negative timeout", with(func(n *NewTransfer) { n.Pending, n.TimeoutSeconds = true, -1 }), "timeout_seconds must be between"},
+		{"pending timeout too long", with(func(n *NewTransfer) { n.Pending, n.TimeoutSeconds = true, MaxTimeoutSeconds+1 }), "timeout_seconds must be between"},
+		{"timeout without pending", with(func(n *NewTransfer) { n.TimeoutSeconds = 60 }), "only allowed with pending"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

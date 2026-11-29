@@ -154,7 +154,11 @@ func TestRunInvalidConfig(t *testing.T) {
 func TestRunServesAndStops(t *testing.T) {
 	t.Parallel()
 	pool := testdb.Pool(t) // fails early if the database is not up
-	env := envMap(map[string]string{"LEDGERD_ADDR": "127.0.0.1:0", "DATABASE_URL": os.Getenv("DATABASE_URL")})
+	// A real-clock sweeper would expire the fake-clock (2026-01-01) pending
+	// transfers other tests keep in the shared database, so make sure it
+	// never ticks during this test.
+	env := envMap(map[string]string{"LEDGERD_ADDR": "127.0.0.1:0", "DATABASE_URL": os.Getenv("DATABASE_URL"),
+		"SWEEPER_INTERVAL": "1h"})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	pr, pw := io.Pipe()

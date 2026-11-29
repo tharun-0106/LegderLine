@@ -33,14 +33,14 @@ Build in order. Each milestone is one Claude Code session (`/milestone M<n>`), o
 
 ## M2 — Two-phase transfers
 
-- [ ] `pending: true` + `timeout_seconds` on create; reserves via pending counters
-- [ ] `PostPending(id, amount?)` with partial post releasing the remainder; `VoidPending(id)`
-- [ ] Expiry sweeper goroutine using `clock.Clock`; expires due pending transfers in batches
-- [ ] Conditional transitions + `transfer_transitions` rows
-- [ ] Invariant I6
-- [ ] HTTP: `POST /v1/transfers/{id}/post`, `POST /v1/transfers/{id}/void`
-- [ ] Test: post vs void vs sweeper racing on the same transfer → exactly one wins, others get `invalid_transition`
-- [ ] Test: partial post leaves correct pending/posted counters
+- [x] `pending: true` + `timeout_seconds` on create; reserves via pending counters
+- [x] `PostPending(id, amount?)` with partial post releasing the remainder; `VoidPending(id)`
+- [x] Expiry sweeper goroutine using `clock.Clock`; expires due pending transfers in batches
+- [x] Conditional transitions + `transfer_transitions` rows
+- [x] Invariant I6
+- [x] HTTP: `POST /v1/transfers/{id}/post`, `POST /v1/transfers/{id}/void`
+- [x] Test: post vs void vs sweeper racing on the same transfer → exactly one wins, others get `invalid_transition`
+- [x] Test: partial post leaves correct pending/posted counters
 
 **Done when:** race tests pass with `-count=20`, invariants I1–I3, I6 hold.
 
