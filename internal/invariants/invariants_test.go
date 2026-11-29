@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,6 +39,7 @@ func TestCheckDetects(t *testing.T) {
 	t.Parallel()
 	pool := testdb.Pool(t)
 	src, w := seed(t, pool) // w holds 100, src is at -100
+	shadow := "i3_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 
 	// step is one corrupting statement; target is bound to $1 when set.
 	type step struct {
@@ -82,10 +84,20 @@ func TestCheckDetects(t *testing.T) {
 			inMsg: w.ID.String(),
 		},
 		{
-			// Drop the DB constraint to prove the checker sees I3 on its own.
+			// Proves the checker sees I3 without the DB constraint. Dropping
+			// accounts_no_overdraft would hold ACCESS EXCLUSIVE on accounts
+			// for the whole check, and while queued for it, stall every
+			// account read and write in every package sharing the database.
+			// Instead, a private schema first on search_path shadows
+			// accounts with an unconstrained copy of this test's two
+			// accounts. The schema change also invalidates cached plans.
 			name: "overdraft",
 			steps: []step{
-				{`ALTER TABLE accounts DROP CONSTRAINT accounts_no_overdraft`, nil},
+				{`CREATE SCHEMA ` + shadow, nil},
+				{`SET LOCAL search_path = ` + shadow + `, public`, nil},
+				{`CREATE TABLE accounts (LIKE public.accounts INCLUDING DEFAULTS)`, nil},
+				{`INSERT INTO accounts SELECT * FROM public.accounts WHERE id = $1`, &w},
+				{`INSERT INTO accounts SELECT * FROM public.accounts WHERE id = $1`, &src},
 				{`UPDATE accounts SET debits_posted = debits_posted + 1000 WHERE id = $1`, &w},
 				{`UPDATE accounts SET credits_posted = credits_posted + 1000 WHERE id = $1`, &src},
 			},
