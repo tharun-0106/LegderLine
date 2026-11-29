@@ -26,6 +26,13 @@ type config struct {
 	// SweeperBatch is how many due transfers the sweeper selects per query
 	// (SWEEPER_BATCH, positive integer, default 100).
 	SweeperBatch int
+	// IdempotencyCleanupInterval is how often keys older than the 7-day
+	// retention are deleted (IDEMPOTENCY_CLEANUP_INTERVAL, Go duration,
+	// default 1h).
+	IdempotencyCleanupInterval time.Duration
+	// IdempotencyCleanupBatch is how many keys one cleanup statement deletes
+	// (IDEMPOTENCY_CLEANUP_BATCH, positive integer, default 1000).
+	IdempotencyCleanupBatch int
 }
 
 const (
@@ -33,6 +40,9 @@ const (
 	defaultShutdownTimeout = 10 * time.Second
 	defaultSweeperInterval = time.Second
 	defaultSweeperBatch    = 100
+
+	defaultIdempotencyCleanupInterval = time.Hour
+	defaultIdempotencyCleanupBatch    = 1000
 )
 
 func loadConfig(getenv func(string) string) (config, error) {
@@ -42,6 +52,9 @@ func loadConfig(getenv func(string) string) (config, error) {
 		ShutdownTimeout: defaultShutdownTimeout,
 		SweeperInterval: defaultSweeperInterval,
 		SweeperBatch:    defaultSweeperBatch,
+
+		IdempotencyCleanupInterval: defaultIdempotencyCleanupInterval,
+		IdempotencyCleanupBatch:    defaultIdempotencyCleanupBatch,
 	}
 	if v := getenv("LEDGERD_ADDR"); v != "" {
 		cfg.Addr = v
@@ -57,6 +70,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 	}{
 		{"SHUTDOWN_TIMEOUT", &cfg.ShutdownTimeout},
 		{"SWEEPER_INTERVAL", &cfg.SweeperInterval},
+		{"IDEMPOTENCY_CLEANUP_INTERVAL", &cfg.IdempotencyCleanupInterval},
 	} {
 		v := getenv(d.name)
 		if v == "" {
@@ -71,12 +85,22 @@ func loadConfig(getenv func(string) string) (config, error) {
 		}
 		*d.dst = dur
 	}
-	if v := getenv("SWEEPER_BATCH"); v != "" {
+	for _, b := range []struct {
+		name string
+		dst  *int
+	}{
+		{"SWEEPER_BATCH", &cfg.SweeperBatch},
+		{"IDEMPOTENCY_CLEANUP_BATCH", &cfg.IdempotencyCleanupBatch},
+	} {
+		v := getenv(b.name)
+		if v == "" {
+			continue
+		}
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 {
-			return config{}, fmt.Errorf("SWEEPER_BATCH: must be a positive integer, got %q", v)
+			return config{}, fmt.Errorf("%s: must be a positive integer, got %q", b.name, v)
 		}
-		cfg.SweeperBatch = n
+		*b.dst = n
 	}
 	cfg.DatabaseURL = getenv("DATABASE_URL")
 	if cfg.DatabaseURL == "" {

@@ -278,3 +278,93 @@ func TestCheckDetectsI6(t *testing.T) {
 	}
 	require.NoError(t, invariants.Check(ctx, pool))
 }
+
+// TestCheckDetectsI4 links real transfers to idempotency keys, then breaks
+// the one-key-one-effect rule inside rolled-back REPEATABLE READ
+// transactions.
+func TestCheckDetectsI4(t *testing.T) {
+	t.Parallel()
+	pool := testdb.Pool(t)
+	ctx := context.Background()
+	epoch := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	l := ledger.New(pool, clock.NewFake(epoch), slog.New(slog.DiscardHandler))
+	src, w := seed(t, pool) // w holds 100
+	merchant := "test-" + uuid.NewString()
+	keyed := func(key string) context.Context { return ledger.WithIdempotencyKey(ctx, merchant, key) }
+	storeKey := func(key string, code int) {
+		_, err := pool.Exec(ctx, `INSERT INTO idempotency_keys
+			(merchant_id, key, request_hash, recovery_point, response_code, response_body, created_at)
+			VALUES ($1, $2, sha256(convert_to($2::text, 'UTF8')), 'finished', $3, '{}', $4)`, merchant, key, code, epoch)
+		require.NoError(t, err)
+	}
+
+	// A created a posted transfer; V created and voided a pending one under
+	// one key; E failed and touched nothing.
+	posted := ledger.NewTransfer{ID: uuid.New(), DebitAccount: src.ID, CreditAccount: w.ID, Amount: 5, Currency: "INR"}
+	_, _, err := l.CreateTransfer(keyed("A"), posted)
+	require.NoError(t, err)
+	storeKey("A", 201)
+	voided := ledger.NewTransfer{ID: uuid.New(), DebitAccount: w.ID, CreditAccount: src.ID, Amount: 40, Currency: "INR", Pending: true, TimeoutSeconds: 60}
+	_, _, err = l.CreateTransfer(keyed("V"), voided)
+	require.NoError(t, err)
+	_, err = l.VoidPending(keyed("V"), voided.ID)
+	require.NoError(t, err)
+	storeKey("V", 200)
+	storeKey("E", 422)
+	require.NoError(t, invariants.Check(ctx, pool))
+
+	setKey := `UPDATE transfer_transitions SET idem_merchant_id = $2, idem_key = $3 WHERE transfer_id = $1`
+	tests := []struct {
+		name  string
+		sql   string
+		args  []any
+		inMsg string // "" means no violation is expected
+	}{
+		{
+			name:  "one key touched two transfers",
+			sql:   setKey,
+			args:  []any{voided.ID, merchant, "A"},
+			inMsg: "/'A': touched 2 transfers",
+		},
+		{
+			name:  "error response with a posted effect",
+			sql:   setKey,
+			args:  []any{posted.ID, merchant, "E"},
+			inMsg: "/'E': stored response 422 but transfer " + posted.ID.String() + " it touched is posted",
+		},
+		{
+			// Reserve then void under a failed key nets to nothing.
+			name: "error response with a voided effect",
+			sql:  `UPDATE idempotency_keys SET response_code = 402 WHERE merchant_id = $1 AND key = 'V'`,
+			args: []any{merchant},
+		},
+		{
+			// Transitions before the key's created_at belong to an earlier
+			// use of the key, deleted by cleanup.
+			name: "key reused after cleanup",
+			sql: `UPDATE idempotency_keys SET created_at = created_at + interval '8 days', response_code = 422
+			      WHERE merchant_id = $1 AND key = 'A'`,
+			args: []any{merchant},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback(ctx) }()
+			_, err = tx.Exec(ctx, tc.sql, tc.args...)
+			require.NoError(t, err)
+			err = invariants.CheckTx(ctx, tx)
+			if tc.inMsg == "" {
+				require.NoError(t, err)
+				return
+			}
+			var vs invariants.Violations
+			require.True(t, errors.As(err, &vs), "expected violations, got %v", err)
+			require.Len(t, vs, 1, err.Error())
+			require.Equal(t, "I4", vs[0].Invariant)
+			require.Contains(t, vs[0].Detail, tc.inMsg)
+		})
+	}
+	require.NoError(t, invariants.Check(ctx, pool))
+}

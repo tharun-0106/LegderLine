@@ -52,8 +52,8 @@ INSERT INTO journal_entries (transfer_id, account_id, kind, amount)
 VALUES ($1, $2, $4, $6), ($1, $3, $5, $6)`
 
 const sqlInsertTransition = `
-INSERT INTO transfer_transitions (transfer_id, from_status, to_status, amount, at)
-VALUES ($1, $2, $3, $4, $5)`
+INSERT INTO transfer_transitions (transfer_id, from_status, to_status, amount, at, idem_merchant_id, idem_key)
+VALUES ($1, $2, $3, $4, $5, $6, $7)`
 
 // CreateTransfer records a transfer that debits DebitAccount and credits
 // CreditAccount by Amount. It is posted at once, or with n.Pending it only
@@ -239,14 +239,15 @@ func insertEntryPair(ctx context.Context, tx pgx.Tx, transferID, debitID, credit
 }
 
 // insertTransition records a state change; from is nil for the creating
-// transition.
+// transition. The idempotency key in ctx, if any, is recorded with it (I4).
 func insertTransition(ctx context.Context, tx pgx.Tx, transferID uuid.UUID, from *Status, to Status, amount int64, at time.Time) error {
 	var fromStr *string
 	if from != nil {
 		s := string(*from)
 		fromStr = &s
 	}
-	if _, err := tx.Exec(ctx, sqlInsertTransition, transferID, fromStr, string(to), amount, at); err != nil {
+	merchantID, key := idempotencyKeyFrom(ctx)
+	if _, err := tx.Exec(ctx, sqlInsertTransition, transferID, fromStr, string(to), amount, at, merchantID, key); err != nil {
 		return errInternal(err, "insert transition")
 	}
 	return nil
