@@ -106,6 +106,42 @@ func (l *Ledger) createTransferTx(ctx context.Context, n NewTransfer) (t Transfe
 	}
 	defer func() { _ = tx.Rollback(ctx) }() // no-op after Commit
 
+	t, created, err = l.createIn(ctx, tx, n)
+	if err != nil || !created {
+		return t, created, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		// The commit may or may not have been applied: indeterminate.
+		return Transfer{}, false, errInternal(err, "commit")
+	}
+	return t, true, nil
+}
+
+// CreateTransferTx is CreateTransfer inside the caller's transaction, for
+// callers that must write the transfer atomically with their own rows (the
+// payment service's Pre-RPC). It takes the account locks in tx, so any row
+// the caller locks first must never be locked after account locks
+// elsewhere. Nothing is durable until the caller commits, and a failed
+// commit is indeterminate. If n.ID exists, the result is as for
+// CreateTransfer with created == false.
+func (l *Ledger) CreateTransferTx(ctx context.Context, tx pgx.Tx, n NewTransfer) (t Transfer, created bool, err error) {
+	if err := n.validate(); err != nil {
+		return Transfer{}, false, err
+	}
+	t, created, err = l.createIn(ctx, tx, n)
+	if err != nil {
+		return Transfer{}, false, err
+	}
+	if !created {
+		return sameOrConflict(t, n)
+	}
+	return t, true, nil
+}
+
+// createIn writes a validated transfer in tx. created is false when the ID
+// already existed; t is then the existing transfer and tx has written
+// nothing.
+func (l *Ledger) createIn(ctx context.Context, tx pgx.Tx, n NewTransfer) (t Transfer, created bool, err error) {
 	debit, credit, err := lockAccounts(ctx, tx, n.DebitAccount, n.CreditAccount)
 	if err != nil {
 		return Transfer{}, false, err
@@ -132,8 +168,9 @@ func (l *Ledger) createTransferTx(ctx context.Context, n NewTransfer) (t Transfe
 	t, err = scanTransfer(tx.QueryRow(ctx, sqlInsertTransfer,
 		n.ID, n.DebitAccount, n.CreditAccount, n.Amount, n.Currency, string(status), timeout, expiresAt, now))
 	if errors.Is(err, pgx.ErrNoRows) {
-		_ = tx.Rollback(ctx)
-		existing, err := l.getTransfer(ctx, n.ID)
+		// The conflicting insert waited for the other transaction to
+		// commit, so a new statement in READ COMMITTED sees its row.
+		existing, err := scanTransfer(tx.QueryRow(ctx, sqlSelectTransfer, n.ID))
 		if err != nil {
 			return Transfer{}, false, errInternal(err, "get transfer %s after conflict", n.ID)
 		}
@@ -168,10 +205,6 @@ func (l *Ledger) createTransferTx(ctx context.Context, n NewTransfer) (t Transfe
 	}
 	if err := insertTransition(ctx, tx, t.ID, nil, t.Status, t.Amount, now); err != nil {
 		return Transfer{}, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		// The commit may or may not have been applied: indeterminate.
-		return Transfer{}, false, errInternal(err, "commit")
 	}
 	return t, true, nil
 }

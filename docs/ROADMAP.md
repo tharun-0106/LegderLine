@@ -59,16 +59,16 @@ Build in order. Each milestone is one Claude Code session (`/milestone M<n>`), o
 
 ## M4 — Payments + mock PSP
 
-- [ ] `internal/psp`: `Client` interface; `mock` server with charge log and fault hooks (DESIGN §11)
-- [ ] `internal/faults`: `Injector` interface with named injection points; `Noop` and `Seeded(seed, config)` implementations
-- [ ] Migrations: `payments`, `psp_events`
-- [ ] Payment service: Pre-RPC → RPC → Post-RPC exactly as DESIGN §6/§8; PSP call outside any tx
-- [ ] Error classification: decline → definite (void), timeout/5xx → indeterminate (leave pending)
-- [ ] Recovery worker: resumes expired leases; queries PSP `GET /charges/{key}`; settles payment
-- [ ] Webhook handler with `psp_events` dedup; forward-only state changes
-- [ ] HTTP: `POST /v1/payments`, `GET /v1/payments/{id}`, `POST /v1/webhooks/psp`
-- [ ] Invariant I5 (diff mock PSP charge log vs posted transfers)
-- [ ] Tests for each PSP fault: timeout, 500-after-success, duplicate webhook, late webhook, webhook before Post-RPC
+- [x] `internal/psp`: `Client` interface; `mock` server with charge log and fault hooks (DESIGN §11)
+- [x] `internal/faults`: `Injector` interface with named injection points; `Noop` and `Seeded(seed, config)` implementations
+- [x] Migrations: `payments`, `psp_events`
+- [x] Payment service: Pre-RPC → RPC → Post-RPC exactly as DESIGN §6/§8; PSP call outside any tx
+- [x] Error classification: decline → definite (void), timeout/5xx → indeterminate (leave pending)
+- [x] Recovery worker: resumes expired leases; queries PSP `GET /charges/{key}`; settles payment
+- [x] Webhook handler with `psp_events` dedup; forward-only state changes
+- [x] HTTP: `POST /v1/payments`, `GET /v1/payments/{id}`, `POST /v1/webhooks/psp`
+- [x] Invariant I5 (diff mock PSP charge log vs posted transfers)
+- [x] Tests for each PSP fault: timeout, 500-after-success, duplicate webhook, late webhook, webhook before Post-RPC
 
 **Done when:** every PSP fault test ends with I1–I6 passing and no payment stuck pending after recovery runs.
 

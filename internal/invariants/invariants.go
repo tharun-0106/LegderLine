@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/tharun-0106/LegderLine/internal/psp"
 )
 
 // Violation is one broken invariant instance.
@@ -87,22 +89,43 @@ WHERE NOT allow_negative
 ORDER BY id
 LIMIT 50`
 
-// Check verifies the invariants implemented so far (I1, I2, I3, I4, I6) against a
+// Option adds inputs to Check.
+type Option func(*options)
+
+type options struct {
+	charges []psp.Charge
+	havePSP bool
+}
+
+// WithPSPCharges adds a PSP's charge log, so that I5 (and the PSP side of
+// I4) is also checked against what the PSP says it charged.
+func WithPSPCharges(charges []psp.Charge) Option {
+	return func(o *options) {
+		o.charges = append(o.charges, charges...)
+		o.havePSP = true
+	}
+}
+
+// Check verifies the invariants implemented so far (I1–I6) against a
 // consistent snapshot of the database. It returns Violations if any is
 // broken, another error if the check itself failed, and nil otherwise.
 // It is safe to run while other transactions write.
-func Check(ctx context.Context, db *pgxpool.Pool) error {
+func Check(ctx context.Context, db *pgxpool.Pool, opts ...Option) error {
 	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return fmt.Errorf("invariants: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	return CheckTx(ctx, tx)
+	return CheckTx(ctx, tx, opts...)
 }
 
 // CheckTx is Check inside the caller's transaction. Use a REPEATABLE READ
 // transaction for a consistent result while other transactions write.
-func CheckTx(ctx context.Context, tx pgx.Tx) error {
+func CheckTx(ctx context.Context, tx pgx.Tx, opts ...Option) error {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
 	// The checks scan whole tables. Parallel workers would each allocate
 	// dynamic shared memory, which many concurrent checks exhaust in a
 	// container's default 64 MB /dev/shm; serial plans are fast enough.
@@ -118,6 +141,7 @@ func CheckTx(ctx context.Context, tx pgx.Tx) error {
 		{"I2", checkI2},
 		{"I3", checkI3},
 		{"I4", checkI4},
+		{"I5", checkI5(o.charges, o.havePSP)},
 		{"I6", checkI6},
 	}
 	for _, c := range checks {

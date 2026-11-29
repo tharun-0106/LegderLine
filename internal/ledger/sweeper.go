@@ -42,7 +42,7 @@ func (l *Ledger) expireDue(ctx context.Context, limit int) (expired, selected in
 		return 0, 0, errInternal(err, "select due transfers")
 	}
 	for _, id := range ids {
-		_, err := l.expire(ctx, id)
+		_, err := l.Expire(ctx, id)
 		switch CodeOf(err) {
 		case "":
 			expired++
