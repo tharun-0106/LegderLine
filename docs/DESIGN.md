@@ -39,7 +39,7 @@ Must hold after every committed transaction and after every chaos run. One viola
 | I4 | **One key, one effect:** an idempotency key yields at most one transfer and at most one PSP charge. | Unique (merchant_id, key); lease before PSP call. | Join keys, transfer transitions (which record the causing key), PSP mock log. |
 | I5 | **PSP ↔ ledger 1:1:** every charge the mock PSP reports captured maps to exactly one posted transfer, and the reverse. | Post-RPC and webhook handler converge idempotently on the same final state. | Always: payment status agrees with its transfer. With the mock's charge log (`WithPSPCharges`): diff the log vs payments; a captured charge whose payment is still pending is in flight, not a violation. "Nothing stuck pending once recovery ran" is checked by the caller. |
 | I6 | **Valid transitions only:** transfers follow the state machine; final states never change. | Conditional updates; posted rows immutable. | Scan transition history. |
-| I7 | **Exactly-once event effects:** each outbox event is applied once per consumer. | Outbox in same transaction as the change; consumer dedup table. | Compare outbox IDs with dedup tables. |
+| I7 | **Exactly-once event effects:** each outbox event is applied once per consumer. | Outbox in same transaction as the change; consumer dedup table. | Always: every final payment has exactly one event, of the type matching its status, whose payload agrees with it, and a pending payment has none; every dedup row names an outbox event; the notifications consumer has exactly one notification per dedup row, and none without one. "Every event published and applied once the relay and consumers drained" is checked by the caller. |
 | I8 | **Tamper evidence:** journal hash chain and sealed segment manifests verify end to end. | hash = SHA-256(prev_hash ‖ canonical entry); sealed manifests. | `ledgerctl verify`. |
 
 All amounts are `int64` minor units. A transfer has one currency; both accounts share it.
@@ -135,11 +135,19 @@ flowchart TB
 1. Client sends `POST /v1/payments` with `Idempotency-Key`. Middleware takes a lease or replays the stored response.
 2. **Pre-RPC (tx 1):** create payment + pending transfer (reserves funds); `recovery_point = pending_created`, written by the lease's fenced update in the same transaction. A request whose lease is at `pending_created` resumes the newest payment for its key from step 3.
 3. **RPC (no tx):** charge mock PSP with the same key.
-4. **Post-RPC (tx 2):** success → post transfer; definite decline → void; indeterminate → leave pending for recovery (`504 psp_timeout`). Write outbox event (M5). The middleware then stores the response (or releases the lease on 5xx) right after tx 2. A crash in between is safe: a same-key retry resumes, finds the payment final and renders the same result.
+4. **Post-RPC (tx 2):** success → post transfer; definite decline → void; indeterminate → leave pending for recovery (`504 psp_timeout`). The transaction that settles the payment writes its outbox event (see Events below). The middleware then stores the response (or releases the lease on 5xx) right after tx 2. A crash in between is safe: a same-key retry resumes, finds the payment final and renders the same result.
 5. Timeouts are settled later by webhook or recovery worker; webhook dedup makes both paths safe together.
    - **Recovery worker:** picks pending payments whose key has no live lease and takes the lease over (fenced). It asks `GET /charges/{key}`; if the PSP has no charge, it re-sends the idempotent `POST /charges` (a delayed original is deduped by the PSP on the key). It settles, then releases the lease without storing a response, so the client's next same-key retry renders the final payment. If the hold already expired with no charge, it marks the payment failed without charging.
    - **Webhook:** locks the payment and inserts `psp_events` (`ON CONFLICT DO NOTHING`; a conflict is a duplicate). It then applies `charge.succeeded`/`charge.failed` to a pending payment. `charge.pending`, and any event for a final payment, is recorded and ignored; a contradicting final event is logged.
 6. Outbox relay publishes to NATS; each consumer applies an event once via its dedup table.
+
+### Events
+
+- **Types:** one event per payment, written when it reaches a final state: `payment.succeeded` or `payment.failed`. Every settle path (Post-RPC, webhook, recovery, expired hold) writes it in the settling transaction. A unique `(aggregate_id, type)` guards against a second event. The payload is `{payment_id, merchant_id, amount, currency, status, psp_charge_id}`, with `amount` as an integer.
+- **Relay:** each pass claims up to N unpublished events whose claim is free or has run out. It claims them with `FOR UPDATE SKIP LOCKED` and sets `claimed_until = now + OUTBOX_CLAIM_TIMEOUT` (30s) in one short transaction. It then publishes each event with **no transaction open** (CLAUDE.md rule 2), oldest first, to `<prefix>.<type>` as an envelope `{id, type, aggregate_id, created_at, payload}`, and waits for the JetStream ack. Right after each ack, it marks the event `published_at`. A failed publish releases the relay's remaining claims, fenced on its own `claimed_until`. A crash between publish and mark leaves the claim in place until it runs out; then the event is published again. Several relays may run at once.
+- **No broker dedup:** the relay sets no `Nats-Msg-Id`. Delivery is at-least-once, and only consumer dedup makes effects exactly-once.
+- **Consumers:** a consumer applies an event with `outbox.Apply`. In its own transaction, it inserts `(consumer, event_id)` into `consumer_dedup` (`ON CONFLICT DO NOTHING`; a conflict is a duplicate and is skipped) and writes the effect. It acks after commit, naks on error (redelivery), and terminates a malformed message. The example consumer `notifications` (a JetStream durable on `<prefix>.payment.*`) writes one `notifications` row per event.
+- `ledgerd` runs the relay and the consumer when `NATS_URL` is set. Otherwise events wait in the outbox.
 
 ### Write paths (hot-account experiment)
 
@@ -157,8 +165,9 @@ flowchart TB
 | `journal_segments` | Sealed ranges | `segment_no`, `first_seq`, `last_seq`, `manifest_hash`, `sealed_at` |
 | `idempotency_keys` | One row per (merchant, key) | `merchant_id`, `key`, `request_hash`, `recovery_point`, `locked_until`, `response_code`, `response_body bytea` (exact bytes; jsonb would reorder keys), `created_at`; unique (merchant_id, key) |
 | `payments` | Business object. Only `status` (pending → succeeded/failed), `psp_charge_id` and `updated_at` change; a `payments_guard` trigger enforces this. | `id uuid pk` (server-generated; also the PSP key), `merchant_id`, `idempotency_key` (of the creating request), `amount`, `currency`, `status`, `psp_charge_id`, `pending_transfer_id` (unique), `created_at`, `updated_at` |
-| `outbox` | Events in same tx as change | `id uuid pk`, `aggregate_id`, `type`, `payload jsonb`, `created_at`, `published_at null` |
-| `consumer_dedup` | Applied events per consumer | `consumer`, `event_id`, `applied_at`; pk (consumer, event_id) |
+| `outbox` | Events in same tx as change. Never deleted; only `claimed_until` and `published_at` change, and `published_at` is set once (`outbox_guard` trigger). | `id uuid pk`, `aggregate_id`, `type`, `payload jsonb`, `created_at`, `claimed_until null` (relay claim), `published_at null`; unique (aggregate_id, type) |
+| `consumer_dedup` | Applied events per consumer, written in the consumer's transaction with the effect. No FK to `outbox` (a consumer's store is conceptually separate); I7 checks the link. | `consumer`, `event_id`, `applied_at`; pk (consumer, event_id) |
+| `notifications` | The example consumer's effects. `event_id` is deliberately not unique, so I7 is what reports a double apply. | `id bigserial pk`, `event_id`, `payment_id`, `merchant_id`, `kind`, `message`, `created_at` |
 | `psp_events` | Webhook dedup | `psp_event_id pk`, `payment_id`, `type`, `received_at` |
 
 Guards: `CHECK (amount > 0)`, `CHECK (debit_account <> credit_account)`, unique keys above, a trigger raising on `UPDATE`/`DELETE` of `journal_entries`.

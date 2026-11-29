@@ -2,12 +2,14 @@ package payments
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/tharun-0106/LegderLine/internal/ledger"
+	"github.com/tharun-0106/LegderLine/internal/outbox"
 	"github.com/tharun-0106/LegderLine/internal/psp"
 )
 
@@ -123,7 +125,44 @@ func (s *Service) markSettled(ctx context.Context, tx pgx.Tx, p Payment, to Stat
 		return Payment{}, errInternal(nil, "update payment %s: %d rows affected", p.ID, tag.RowsAffected())
 	}
 	p.Status, p.PSPChargeID, p.UpdatedAt = to, chargeID, now.UTC()
+	if err := writeSettledEvent(ctx, tx, p); err != nil {
+		return Payment{}, errInternal(err, "write event for payment %s", p.ID)
+	}
 	return p, nil
+}
+
+// Event types the payment service writes to the outbox: one per payment,
+// when it reaches a final state.
+const (
+	EventSucceeded = "payment." + string(StatusSucceeded)
+	EventFailed    = "payment." + string(StatusFailed)
+)
+
+// EventPayload is the payload of a payment event. Amount is int64 minor
+// units, so it is an integer in JSON and never passes through a float.
+type EventPayload struct {
+	PaymentID   uuid.UUID `json:"payment_id"`
+	MerchantID  string    `json:"merchant_id"`
+	Amount      int64     `json:"amount"`
+	Currency    string    `json:"currency"`
+	Status      Status    `json:"status"`
+	PSPChargeID *string   `json:"psp_charge_id"`
+}
+
+// writeSettledEvent records settled payment p's event in tx, the
+// transaction that settled it (DESIGN §6 step 4).
+func writeSettledEvent(ctx context.Context, tx pgx.Tx, p Payment) error {
+	payload, err := json.Marshal(EventPayload{
+		PaymentID: p.ID, MerchantID: p.MerchantID, Amount: p.Amount,
+		Currency: p.Currency, Status: p.Status, PSPChargeID: p.PSPChargeID,
+	})
+	if err != nil {
+		return err
+	}
+	return outbox.Write(ctx, tx, outbox.Event{
+		ID: uuid.New(), AggregateID: p.ID, Type: "payment." + string(p.Status),
+		Payload: payload, CreatedAt: p.UpdatedAt,
+	})
 }
 
 // checkAgrees logs a PSP answer that contradicts an already final payment.

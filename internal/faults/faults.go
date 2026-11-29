@@ -11,8 +11,8 @@ import (
 // Point names a place where a fault can be injected.
 type Point string
 
-// Injection points of the mock PSP (DESIGN §4, §11). The chaos harness (M6)
-// adds its own.
+// Injection points of the mock PSP (DESIGN §4, §11). The relay's are below;
+// the chaos harness (M6) adds its own.
 //
 //nolint:gosec // G101: fault point names, not credentials
 const (
@@ -38,6 +38,15 @@ const (
 	// PSPWebhookBeforeResponse delivers the final webhook, and waits for it
 	// to be handled, before the PSP answers the charge request.
 	PSPWebhookBeforeResponse Point = "psp.webhook_before_response"
+)
+
+// Injection points of the outbox relay (DESIGN §4). The id is the event ID.
+const (
+	// RelayCrash makes the relay crash after publishing an event and before
+	// marking it published, so the event is published again after restart.
+	RelayCrash Point = "relay.crash"
+	// BrokerPartition makes a publish fail without reaching the broker.
+	BrokerPartition Point = "broker.partition"
 )
 
 // Injector decides whether a fault fires. id identifies the request (for
