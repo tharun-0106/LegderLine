@@ -74,13 +74,13 @@ Build in order. Each milestone is one Claude Code session (`/milestone M<n>`), o
 
 ## M5 — Outbox + events
 
-- [ ] Migrations: `outbox`, `consumer_dedup`
-- [ ] Outbox writes inside the same tx as payment state changes
-- [ ] Relay: polls unpublished rows (`FOR UPDATE SKIP LOCKED`), publishes to JetStream, marks `published_at`
-- [ ] Consumer helper: apply-once using `consumer_dedup` in the consumer's own tx
-- [ ] One example consumer (`notifications`) that writes to its own table
-- [ ] Invariant I7
-- [ ] Test: relay crash between publish and mark → duplicate publish → consumer applies once
+- [x] Migrations: `outbox`, `consumer_dedup`
+- [x] Outbox writes inside the same tx as payment state changes
+- [x] Relay: polls unpublished rows (`FOR UPDATE SKIP LOCKED`), publishes to JetStream, marks `published_at`
+- [x] Consumer helper: apply-once using `consumer_dedup` in the consumer's own tx
+- [x] One example consumer (`notifications`) that writes to its own table
+- [x] Invariant I7
+- [x] Test: relay crash between publish and mark → duplicate publish → consumer applies once
 
 **Done when:** I7 holds with relay crash and broker outage faults.
 

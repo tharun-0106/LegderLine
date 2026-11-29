@@ -106,7 +106,7 @@ func WithPSPCharges(charges []psp.Charge) Option {
 	}
 }
 
-// Check verifies the invariants implemented so far (I1–I6) against a
+// Check verifies the invariants implemented so far (I1–I7) against a
 // consistent snapshot of the database. It returns Violations if any is
 // broken, another error if the check itself failed, and nil otherwise.
 // It is safe to run while other transactions write.
@@ -143,6 +143,7 @@ func CheckTx(ctx context.Context, tx pgx.Tx, opts ...Option) error {
 		{"I4", checkI4},
 		{"I5", checkI5(o.charges, o.havePSP)},
 		{"I6", checkI6},
+		{"I7", checkI7},
 	}
 	for _, c := range checks {
 		details, err := c.run(ctx, tx)

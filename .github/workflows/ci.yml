@@ -44,6 +44,7 @@ jobs:
           --health-retries 30
     env:
       DATABASE_URL: postgres://ledgerline:ledgerline@localhost:5432/ledgerline?sslmode=disable
+      NATS_URL: nats://localhost:4222
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

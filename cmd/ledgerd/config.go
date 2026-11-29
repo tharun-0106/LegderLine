@@ -48,6 +48,25 @@ type config struct {
 	// RecoveryBatch is how many stalled payments one pass handles
 	// (RECOVERY_BATCH, positive integer, default 100).
 	RecoveryBatch int
+	// NATSURL is the NATS server with JetStream (NATS_URL). Empty runs no
+	// outbox relay and no consumer: events wait in the outbox, which is safe.
+	NATSURL string
+	// OutboxStream is the JetStream stream events are published to
+	// (OUTBOX_STREAM, default LEDGERLINE_EVENTS).
+	OutboxStream string
+	// OutboxSubjectPrefix prefixes each event's subject, "<prefix>.<type>"
+	// (OUTBOX_SUBJECT_PREFIX, default ledgerline.events).
+	OutboxSubjectPrefix string
+	// OutboxRelayInterval is how often the relay looks for unpublished
+	// events (OUTBOX_RELAY_INTERVAL, Go duration, default 1s).
+	OutboxRelayInterval time.Duration
+	// OutboxRelayBatch is how many events one relay claim takes
+	// (OUTBOX_RELAY_BATCH, positive integer, default 100).
+	OutboxRelayBatch int
+	// OutboxClaimTimeout is how long a relay's claim on events lasts; a
+	// crashed relay's events are published again after it
+	// (OUTBOX_CLAIM_TIMEOUT, Go duration, default 30s).
+	OutboxClaimTimeout time.Duration
 }
 
 const (
@@ -63,6 +82,12 @@ const (
 	defaultPaymentHoldTimeout = 24 * time.Hour
 	defaultRecoveryInterval   = 5 * time.Second
 	defaultRecoveryBatch      = 100
+
+	defaultOutboxStream        = "LEDGERLINE_EVENTS"
+	defaultOutboxSubjectPrefix = "ledgerline.events"
+	defaultOutboxRelayInterval = time.Second
+	defaultOutboxRelayBatch    = 100
+	defaultOutboxClaimTimeout  = 30 * time.Second
 )
 
 func loadConfig(getenv func(string) string) (config, error) {
@@ -80,6 +105,12 @@ func loadConfig(getenv func(string) string) (config, error) {
 		PaymentHoldTimeout: defaultPaymentHoldTimeout,
 		RecoveryInterval:   defaultRecoveryInterval,
 		RecoveryBatch:      defaultRecoveryBatch,
+
+		OutboxStream:        defaultOutboxStream,
+		OutboxSubjectPrefix: defaultOutboxSubjectPrefix,
+		OutboxRelayInterval: defaultOutboxRelayInterval,
+		OutboxRelayBatch:    defaultOutboxRelayBatch,
+		OutboxClaimTimeout:  defaultOutboxClaimTimeout,
 	}
 	if v := getenv("LEDGERD_ADDR"); v != "" {
 		cfg.Addr = v
@@ -99,6 +130,8 @@ func loadConfig(getenv func(string) string) (config, error) {
 		{"PSP_TIMEOUT", &cfg.PSPTimeout},
 		{"PAYMENT_HOLD_TIMEOUT", &cfg.PaymentHoldTimeout},
 		{"RECOVERY_INTERVAL", &cfg.RecoveryInterval},
+		{"OUTBOX_RELAY_INTERVAL", &cfg.OutboxRelayInterval},
+		{"OUTBOX_CLAIM_TIMEOUT", &cfg.OutboxClaimTimeout},
 	} {
 		v := getenv(d.name)
 		if v == "" {
@@ -120,6 +153,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		{"SWEEPER_BATCH", &cfg.SweeperBatch},
 		{"IDEMPOTENCY_CLEANUP_BATCH", &cfg.IdempotencyCleanupBatch},
 		{"RECOVERY_BATCH", &cfg.RecoveryBatch},
+		{"OUTBOX_RELAY_BATCH", &cfg.OutboxRelayBatch},
 	} {
 		v := getenv(b.name)
 		if v == "" {
@@ -132,6 +166,13 @@ func loadConfig(getenv func(string) string) (config, error) {
 		*b.dst = n
 	}
 	cfg.PSPURL = getenv("PSP_URL")
+	cfg.NATSURL = getenv("NATS_URL")
+	if v := getenv("OUTBOX_STREAM"); v != "" {
+		cfg.OutboxStream = v
+	}
+	if v := getenv("OUTBOX_SUBJECT_PREFIX"); v != "" {
+		cfg.OutboxSubjectPrefix = v
+	}
 	cfg.DatabaseURL = getenv("DATABASE_URL")
 	if cfg.DatabaseURL == "" {
 		return config{}, errors.New("DATABASE_URL: required")
