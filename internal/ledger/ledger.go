@@ -55,7 +55,9 @@ const (
 //	debits_pending  = Σ pending_debit − Σ release_debit
 //
 // and the same for credits. A single-phase transfer writes post_debit and
-// post_credit.
+// post_credit. A pending transfer writes pending_debit and pending_credit;
+// posting it writes release_* for the reserved amount plus post_* for the
+// posted amount, and voiding or expiring it writes release_* only.
 type EntryKind string
 
 // Journal entry kinds.
@@ -135,16 +137,33 @@ func (n NewAccount) validate() error {
 	return nil
 }
 
+// MaxTimeoutSeconds is the longest a pending transfer may reserve funds
+// (30 days).
+const MaxTimeoutSeconds = 30 * 24 * 60 * 60
+
 // Transfer is a recorded transfer.
 type Transfer struct {
 	ID            uuid.UUID
 	DebitAccount  uuid.UUID
 	CreditAccount uuid.UUID
-	Amount        int64
-	Currency      string
-	Status        Status
-	CreatedAt     time.Time
+	// Amount is the transferred amount, or for a two-phase transfer the
+	// reserved amount.
+	Amount   int64
+	Currency string
+	Status   Status
+	// TimeoutSeconds and ExpiresAt are set only for two-phase transfers.
+	// Post and void must happen before ExpiresAt; expiry at or after it.
+	TimeoutSeconds *int32
+	ExpiresAt      *time.Time
+	// PostedAmount is the amount moved to the posted counters: Amount for a
+	// single-phase transfer, the posted amount (≤ Amount) once a two-phase
+	// transfer is posted, and 0 otherwise.
+	PostedAmount int64
+	CreatedAt    time.Time
 }
+
+// TwoPhase reports whether t was created pending.
+func (t Transfer) TwoPhase() bool { return t.TimeoutSeconds != nil }
 
 // NewTransfer is the input to CreateTransfer. ID is chosen by the client;
 // re-sending the same NewTransfer returns the original transfer.
@@ -154,9 +173,21 @@ type NewTransfer struct {
 	CreditAccount uuid.UUID
 	Amount        int64
 	Currency      string
+	// Pending creates a two-phase transfer that only reserves Amount until
+	// it is posted, voided or expires after TimeoutSeconds.
+	Pending bool
+	// TimeoutSeconds is required with Pending, in 1..MaxTimeoutSeconds, and
+	// must be 0 otherwise.
+	TimeoutSeconds int64
 }
 
 func (n NewTransfer) validate() error {
+	switch {
+	case n.Pending && (n.TimeoutSeconds < 1 || n.TimeoutSeconds > MaxTimeoutSeconds):
+		return errValidation("timeout_seconds must be between 1 and %d for a pending transfer", MaxTimeoutSeconds)
+	case !n.Pending && n.TimeoutSeconds != 0:
+		return errValidation("timeout_seconds is only allowed with pending: true")
+	}
 	switch {
 	case n.ID == uuid.Nil:
 		return errValidation("id is required")

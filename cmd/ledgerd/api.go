@@ -22,6 +22,8 @@ type ledgerService interface {
 	CreateAccount(ctx context.Context, n ledger.NewAccount) (ledger.Account, error)
 	GetAccount(ctx context.Context, id uuid.UUID) (ledger.Account, error)
 	CreateTransfer(ctx context.Context, n ledger.NewTransfer) (ledger.Transfer, bool, error)
+	PostPending(ctx context.Context, id uuid.UUID, amount int64) (ledger.Transfer, error)
+	VoidPending(ctx context.Context, id uuid.UUID) (ledger.Transfer, error)
 	ListEntries(ctx context.Context, accountID uuid.UUID, after int64, limit int) ([]ledger.Entry, bool, error)
 }
 
@@ -72,16 +74,34 @@ type createTransferRequest struct {
 	CreditAccount uuid.UUID `json:"credit_account"`
 	Amount        int64     `json:"amount"`
 	Currency      string    `json:"currency"`
+	// Pending reserves Amount until post, void or expiry after
+	// TimeoutSeconds (required with pending).
+	Pending        bool  `json:"pending"`
+	TimeoutSeconds int64 `json:"timeout_seconds"`
+}
+
+// postTransferRequest is the optional body of POST /v1/transfers/{id}/post.
+// A missing amount posts the full reserved amount; an explicit amount must
+// be between 1 and the reserved amount.
+type postTransferRequest struct {
+	Amount *int64 `json:"amount"`
 }
 
 type transferJSON struct {
 	ID            uuid.UUID `json:"id"`
 	DebitAccount  uuid.UUID `json:"debit_account"`
 	CreditAccount uuid.UUID `json:"credit_account"`
-	Amount        int64     `json:"amount"`
-	Currency      string    `json:"currency"`
-	Status        string    `json:"status"`
-	CreatedAt     time.Time `json:"created_at"`
+	// Amount is the transferred amount, or the reserved amount of a
+	// two-phase transfer.
+	Amount   int64  `json:"amount"`
+	Currency string `json:"currency"`
+	Status   string `json:"status"`
+	// TimeoutSeconds and ExpiresAt are null for single-phase transfers.
+	TimeoutSeconds *int32     `json:"timeout_seconds"`
+	ExpiresAt      *time.Time `json:"expires_at"`
+	// PostedAmount is null unless the transfer is posted.
+	PostedAmount *int64    `json:"posted_amount"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 type entryJSON struct {
@@ -111,10 +131,16 @@ func toAccountJSON(a ledger.Account) accountJSON {
 }
 
 func toTransferJSON(t ledger.Transfer) transferJSON {
-	return transferJSON{
+	j := transferJSON{
 		ID: t.ID, DebitAccount: t.DebitAccount, CreditAccount: t.CreditAccount,
-		Amount: t.Amount, Currency: t.Currency, Status: string(t.Status), CreatedAt: t.CreatedAt,
+		Amount: t.Amount, Currency: t.Currency, Status: string(t.Status),
+		TimeoutSeconds: t.TimeoutSeconds, ExpiresAt: t.ExpiresAt, CreatedAt: t.CreatedAt,
 	}
+	if t.Status == ledger.StatusPosted {
+		posted := t.PostedAmount
+		j.PostedAmount = &posted
+	}
+	return j
 }
 
 // POST /v1/accounts
@@ -200,6 +226,7 @@ func (a *api) createTransfer(w http.ResponseWriter, r *http.Request) {
 	t, created, err := a.ledger.CreateTransfer(r.Context(), ledger.NewTransfer{
 		ID: req.ID, DebitAccount: req.DebitAccount, CreditAccount: req.CreditAccount,
 		Amount: req.Amount, Currency: req.Currency,
+		Pending: req.Pending, TimeoutSeconds: req.TimeoutSeconds,
 	})
 	if err != nil {
 		a.writeError(w, r, err, "transfer_id", req.ID)
@@ -210,6 +237,58 @@ func (a *api) createTransfer(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusCreated
 	}
 	writeJSON(w, status, toTransferJSON(t))
+}
+
+// POST /v1/transfers/{id}/post with optional body {"amount": n}. 200 with
+// the posted transfer; 409 invalid_transition if it is not pending or its
+// deadline has passed.
+func (a *api) postTransfer(w http.ResponseWriter, r *http.Request) {
+	id, err := pathUUID(r, "id")
+	if err != nil {
+		a.writeError(w, r, err)
+		return
+	}
+	var req postTransferRequest
+	if err := decodeOptionalJSON(w, r, &req); err != nil {
+		a.writeError(w, r, err, "transfer_id", id)
+		return
+	}
+	var amount int64 // 0 = the full reserved amount
+	if req.Amount != nil {
+		if *req.Amount <= 0 {
+			a.writeError(w, r, ledger.NewError(ledger.CodeValidationFailed,
+				"amount must be a positive integer in minor units; omit it to post the full amount"), "transfer_id", id)
+			return
+		}
+		amount = *req.Amount
+	}
+	t, err := a.ledger.PostPending(r.Context(), id, amount)
+	if err != nil {
+		a.writeError(w, r, err, "transfer_id", id)
+		return
+	}
+	writeJSON(w, http.StatusOK, toTransferJSON(t))
+}
+
+// POST /v1/transfers/{id}/void with an empty body or {}. 200 with the voided
+// transfer; 409 invalid_transition if it is not pending or its deadline has
+// passed.
+func (a *api) voidTransfer(w http.ResponseWriter, r *http.Request) {
+	id, err := pathUUID(r, "id")
+	if err != nil {
+		a.writeError(w, r, err)
+		return
+	}
+	if err := decodeOptionalJSON(w, r, &struct{}{}); err != nil {
+		a.writeError(w, r, err, "transfer_id", id)
+		return
+	}
+	t, err := a.ledger.VoidPending(r.Context(), id)
+	if err != nil {
+		a.writeError(w, r, err, "transfer_id", id)
+		return
+	}
+	writeJSON(w, http.StatusOK, toTransferJSON(t))
 }
 
 func (a *api) notFound(w http.ResponseWriter, r *http.Request) {
@@ -232,9 +311,22 @@ func pathUUID(r *http.Request, name string) (uuid.UUID, error) {
 // decodeJSON decodes exactly one JSON object with no unknown fields into
 // dst. Errors are validation_failed.
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	return decodeBody(w, r, dst, false)
+}
+
+// decodeOptionalJSON is decodeJSON that also accepts an empty body, leaving
+// dst unchanged.
+func decodeOptionalJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	return decodeBody(w, r, dst, true)
+}
+
+func decodeBody(w http.ResponseWriter, r *http.Request, dst any, optional bool) error {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
+		if optional && errors.Is(err, io.EOF) {
+			return nil
+		}
 		return jsonError(err)
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
@@ -259,6 +351,9 @@ func jsonError(err error) error {
 }
 
 func jsonKind(t reflect.Type) string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
 	switch t.Kind() {
 	case reflect.Int64:
 		return "an integer in minor units (no decimals or exponent)"

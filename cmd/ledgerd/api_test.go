@@ -264,6 +264,14 @@ func (f failingLedger) CreateTransfer(context.Context, ledger.NewTransfer) (ledg
 	return ledger.Transfer{}, false, f.err
 }
 
+func (f failingLedger) PostPending(context.Context, uuid.UUID, int64) (ledger.Transfer, error) {
+	return ledger.Transfer{}, f.err
+}
+
+func (f failingLedger) VoidPending(context.Context, uuid.UUID) (ledger.Transfer, error) {
+	return ledger.Transfer{}, f.err
+}
+
 func (f failingLedger) ListEntries(context.Context, uuid.UUID, int64, int) ([]ledger.Entry, bool, error) {
 	return nil, false, f.err
 }
@@ -321,4 +329,118 @@ func mustJSON(t *testing.T, v any) string {
 	b, err := json.Marshal(v)
 	require.NoError(t, err)
 	return string(b)
+}
+
+func TestAPITwoPhase(t *testing.T) {
+	t.Parallel()
+	c, pool := newAPIClient(t)
+	src := c.account("credit", true)
+	w := c.account("credit", false)
+	dst := c.account("credit", false)
+	fund := map[string]any{"id": uuid.NewString(), "debit_account": src.ID, "credit_account": w.ID, "amount": 1000, "currency": "INR"}
+	require.Equal(t, http.StatusCreated, c.doJSON(http.MethodPost, "/v1/transfers", fund, nil))
+
+	reserve := func(amount int64) transferJSON {
+		t.Helper()
+		var tr transferJSON
+		status := c.doJSON(http.MethodPost, "/v1/transfers", map[string]any{
+			"id": uuid.NewString(), "debit_account": w.ID, "credit_account": dst.ID, "amount": amount,
+			"currency": "INR", "pending": true, "timeout_seconds": 60,
+		}, &tr)
+		require.Equal(t, http.StatusCreated, status)
+		return tr
+	}
+	balances := func(id uuid.UUID) balancesJSON {
+		t.Helper()
+		var a accountJSON
+		require.Equal(t, http.StatusOK, c.doJSON(http.MethodGet, "/v1/accounts/"+id.String(), nil, &a))
+		return a.Balances
+	}
+
+	// Create: pending, with a deadline and no posted amount.
+	p := reserve(600)
+	require.Equal(t, "pending", p.Status)
+	require.NotNil(t, p.TimeoutSeconds)
+	require.Equal(t, int32(60), *p.TimeoutSeconds)
+	require.NotNil(t, p.ExpiresAt)
+	require.Equal(t, time.Date(2026, 1, 1, 0, 1, 0, 0, time.UTC), *p.ExpiresAt)
+	require.Nil(t, p.PostedAmount)
+	require.Equal(t, balancesJSON{Posted: 1000, Pending: -600, Available: 400}, balances(w.ID))
+
+	// Partial post.
+	var posted transferJSON
+	require.Equal(t, http.StatusOK, c.doJSON(http.MethodPost, "/v1/transfers/"+p.ID.String()+"/post", map[string]any{"amount": 250}, &posted))
+	require.Equal(t, "posted", posted.Status)
+	require.Equal(t, int64(600), posted.Amount)
+	require.NotNil(t, posted.PostedAmount)
+	require.Equal(t, int64(250), *posted.PostedAmount)
+	require.Equal(t, balancesJSON{Posted: 750, Available: 750}, balances(w.ID))
+	require.Equal(t, balancesJSON{Posted: 250, Available: 250}, balances(dst.ID))
+
+	// Full post with an empty body, and with {}.
+	for _, body := range []string{"", "{}"} {
+		q := reserve(10)
+		status, raw := c.do(http.MethodPost, "/v1/transfers/"+q.ID.String()+"/post", body)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var got transferJSON
+		require.NoError(t, json.Unmarshal(raw, &got))
+		require.Equal(t, int64(10), *got.PostedAmount)
+	}
+
+	// Void, with an empty body and with {}.
+	for _, body := range []string{"", "{}"} {
+		v := reserve(100)
+		status, raw := c.do(http.MethodPost, "/v1/transfers/"+v.ID.String()+"/void", body)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var got transferJSON
+		require.NoError(t, json.Unmarshal(raw, &got))
+		require.Equal(t, "voided", got.Status)
+		require.Nil(t, got.PostedAmount)
+	}
+	require.Equal(t, balancesJSON{Posted: 730, Available: 730}, balances(w.ID))
+
+	open := reserve(50)
+	newPending := func(amount int64, pending bool, timeout any) string {
+		m := map[string]any{"id": uuid.NewString(), "debit_account": w.ID, "credit_account": dst.ID, "amount": amount, "currency": "INR"}
+		if pending {
+			m["pending"] = true
+		}
+		if timeout != nil {
+			m["timeout_seconds"] = timeout
+		}
+		return mustJSON(t, m)
+	}
+	postPath := "/v1/transfers/" + open.ID.String() + "/post"
+	tests := []struct {
+		name   string
+		path   string
+		body   string
+		status int
+		code   ledger.Code
+	}{
+		{"post a posted transfer", "/v1/transfers/" + p.ID.String() + "/post", "", 409, ledger.CodeInvalidTransition},
+		{"void a posted transfer", "/v1/transfers/" + p.ID.String() + "/void", "", 409, ledger.CodeInvalidTransition},
+		{"post unknown", "/v1/transfers/" + uuid.NewString() + "/post", "", 404, ledger.CodeNotFound},
+		{"void unknown", "/v1/transfers/" + uuid.NewString() + "/void", "", 404, ledger.CodeNotFound},
+		{"malformed id", "/v1/transfers/123/post", "", 400, ledger.CodeValidationFailed},
+		{"explicit zero amount", postPath, `{"amount":0}`, 400, ledger.CodeValidationFailed},
+		{"negative amount", postPath, `{"amount":-5}`, 400, ledger.CodeValidationFailed},
+		{"amount above reserved", postPath, `{"amount":51}`, 400, ledger.CodeValidationFailed},
+		{"fractional amount", postPath, `{"amount":1.5}`, 400, ledger.CodeValidationFailed},
+		{"string amount", postPath, `{"amount":"10"}`, 400, ledger.CodeValidationFailed},
+		{"unknown field on void", "/v1/transfers/" + open.ID.String() + "/void", `{"amount":5}`, 400, ledger.CodeValidationFailed},
+		{"pending without timeout", "/v1/transfers", newPending(1, true, nil), 400, ledger.CodeValidationFailed},
+		{"timeout without pending", "/v1/transfers", newPending(1, false, 60), 400, ledger.CodeValidationFailed},
+		{"timeout over 30 days", "/v1/transfers", newPending(1, true, 2592001), 400, ledger.CodeValidationFailed},
+		{"fractional timeout", "/v1/transfers", newPending(1, true, 1.5), 400, ledger.CodeValidationFailed},
+		{"reservation over available", "/v1/transfers", newPending(681, true, 60), 422, ledger.CodeInsufficientFunds},
+	}
+	for _, tc := range tests {
+		status, body := c.do(http.MethodPost, tc.path, tc.body)
+		require.Equal(t, tc.status, status, "%s: %s", tc.name, body)
+		requireErrorBody(t, body, tc.code, ledger.OutcomeDefinite)
+	}
+	// None of the rejected calls touched the open reservation.
+	require.Equal(t, balancesJSON{Posted: 730, Pending: -50, Available: 680}, balances(w.ID))
+	require.NoError(t, invariants.Check(context.Background(), pool))
 }
