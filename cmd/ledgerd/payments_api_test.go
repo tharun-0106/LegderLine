@@ -388,10 +388,12 @@ func TestPaymentFaultTimeout(t *testing.T) {
 }
 
 // The PSP charges, then answers 500. Its retry must return the original
-// charge, not charge again.
+// charge, not charge again. The webhook is held back until after the
+// retry; otherwise it can settle the payment first and the retry never
+// reaches the PSP.
 func TestPaymentFault500AfterSuccess(t *testing.T) {
 	t.Parallel()
-	e := newPayEnv(t, once(faults.PSP500AfterSuccess))
+	e := newPayEnv(t, once(faults.PSP500AfterSuccess, faults.PSPWebhookLate))
 	customer, merchant := e.wallet(1000)
 	key, body := uuid.NewString(), e.payBody(customer, merchant, 300)
 
@@ -408,6 +410,15 @@ func TestPaymentFault500AfterSuccess(t *testing.T) {
 	require.Len(t, e.psp.Charges(), 1, "one charge for two requests")
 	require.Equal(t, 1, e.postedTransitions(p.TransferID))
 	require.EqualValues(t, 700, e.available(customer.ID))
+
+	// The held-back webhook now arrives and changes nothing.
+	require.Empty(t, e.psp.Deliveries())
+	e.clock.Advance(time.Minute)
+	e.psp.WaitWebhooks()
+	deliveries := e.psp.Deliveries()
+	require.Len(t, deliveries, 1)
+	require.Equal(t, http.StatusOK, deliveries[0].Status)
+	require.Equal(t, 1, e.postedTransitions(p.TransferID))
 	e.settle()
 }
 
