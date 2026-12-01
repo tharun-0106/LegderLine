@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
 	"testing"
 	"time"
 
@@ -141,7 +140,7 @@ func TestRunServesAndStops(t *testing.T) {
 	// on the fake-clock (2026-01-01) pending transfers, idempotency keys and
 	// payments other tests keep in the shared database (to the real clock
 	// every fake lease has expired), so make sure none ticks during this test.
-	env := envMap(map[string]string{"LEDGERD_ADDR": "127.0.0.1:0", "DATABASE_URL": os.Getenv("DATABASE_URL"),
+	env := envMap(map[string]string{"LEDGERD_ADDR": "127.0.0.1:0", "DATABASE_URL": pool.Config().ConnString(),
 		"SWEEPER_INTERVAL": "1h", "IDEMPOTENCY_CLEANUP_INTERVAL": "1h", "RECOVERY_INTERVAL": "1h"})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

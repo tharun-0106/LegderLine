@@ -106,11 +106,11 @@ Build in order. Each milestone is one Claude Code session (`/milestone M<n>`), o
 
 ## M8 — Hash chain + sealing
 
-- [ ] Fill `prev_hash`/`hash` on insert (serialise journal appends per ledger, e.g. advisory lock or the single writer)
-- [ ] Migration: `journal_segments`; sealer worker seals every N entries with a manifest hash
-- [ ] `ledgerctl verify`: recompute chain + manifests, report first broken seq
-- [ ] Chaos fault `journal.tamper` (direct SQL edit bypassing trigger as superuser) → verify detects it
-- [ ] Invariant I8
+- [x] Fill `prev_hash`/`hash` on insert (serialise journal appends per ledger, e.g. advisory lock or the single writer)
+- [x] Migration: `journal_segments`; sealer worker seals every N entries with a manifest hash
+- [x] `ledgerctl verify`: recompute chain + manifests, report first broken seq
+- [x] Chaos fault `journal.tamper` (direct SQL edit bypassing trigger as superuser) → verify detects it
+- [x] Invariant I8
 
 **Done when:** 100% of injected tamper cases are detected.
 

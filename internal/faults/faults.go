@@ -69,6 +69,10 @@ const (
 	ClientConcurrentDup Point = "client.concurrent_dup"
 	// ClientKeyMismatch makes a client reuse a key with a different body.
 	ClientKeyMismatch Point = "client.key_mismatch"
+	// JournalTamper edits the journal directly as a superuser, bypassing
+	// the append-only trigger. The chaos harness applies it once per seed,
+	// after the clean checks, and requires the hash chain to show it.
+	JournalTamper Point = "journal.tamper"
 )
 
 // Injector decides whether a fault fires. id identifies the request (for

@@ -8,6 +8,7 @@ import (
 
 	"github.com/tharun-0106/LegderLine/internal/idempotency"
 	"github.com/tharun-0106/LegderLine/internal/invariants"
+	"github.com/tharun-0106/LegderLine/internal/ledger"
 )
 
 const (
@@ -127,8 +128,9 @@ func (e *env) leftovers(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-// check runs every invariant (I1–I7) on the seed's database, I5 against
-// the mock PSP's charge log, plus the leftovers.
+// check runs every invariant (I1–I8, and I8 once more in Go) on the
+// seed's database, I5 against the mock PSP's charge log, plus the
+// leftovers.
 func (e *env) check(ctx context.Context) ([]string, error) {
 	out, err := e.leftovers(ctx)
 	if err != nil {
@@ -143,6 +145,16 @@ func (e *env) check(ctx context.Context) ([]string, error) {
 		}
 	case err != nil:
 		return nil, err
+	}
+	// I8 again, with the Go implementation behind `ledgerctl verify`
+	// (Check's I8 is SQL), so the two encodings of the hash chain check
+	// each other on every seed.
+	r, err := ledger.VerifyDB(ctx, e.pool)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range r.Problems {
+		out = append(out, "I8 (verify): "+p.String())
 	}
 	return out, nil
 }

@@ -34,6 +34,8 @@ var epoch = time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 const (
 	recoveryInterval = 5 * time.Second
 	sweeperInterval  = 5 * time.Second
+	sealInterval     = time.Second
+	sealSegment      = 64 // small, so every seed seals several segments
 	relayInterval    = time.Second
 	cleanerInterval  = time.Hour
 	claimTimeout     = 30 * time.Second
@@ -245,8 +247,8 @@ func driveClock(clk *clock.Fake, step time.Duration) (stop func()) {
 }
 
 // supervisor runs ledgerd's background workers: payment recovery, the
-// expiry sweeper, the idempotency cleaner, the outbox relay and the
-// notifications consumer. A crashed relay is replaced by a fresh one; an
+// expiry sweeper, the journal sealer, the idempotency cleaner, the outbox
+// relay and the notifications consumer. A crashed relay is replaced by a fresh one; an
 // api crash restarts every worker with fresh instances, dropping their
 // in-memory state, as a restarted process would.
 type supervisor struct {
@@ -281,6 +283,9 @@ func (s *supervisor) launchLocked() {
 	}
 	if sw, err := ledger.NewSweeper(e.ledger, sweeperInterval, workerBatch, log); err == nil {
 		run(sw.WithFaults(e.inj).Run)
+	}
+	if se, err := ledger.NewSealer(e.ledger, sealInterval, sealSegment, log); err == nil {
+		run(se.Run)
 	}
 	if cl, err := idempotency.NewCleaner(e.keys, cleanerInterval, workerBatch, log); err == nil {
 		run(cl.Run)

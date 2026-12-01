@@ -64,6 +64,10 @@ func run(ctx context.Context, getenv func(string) string, stdout io.Writer) erro
 	if err != nil {
 		return err
 	}
+	sealer, err := ledger.NewSealer(led, cfg.SealInterval, cfg.SealSegmentSize, log)
+	if err != nil {
+		return err
+	}
 	keys := idempotency.NewStore(pool, clk, log)
 	cleaner, err := idempotency.NewCleaner(keys, cfg.IdempotencyCleanupInterval, cfg.IdempotencyCleanupBatch, log)
 	if err != nil {
@@ -114,11 +118,12 @@ func run(ctx context.Context, getenv func(string) string, stdout io.Writer) erro
 
 	// Stop the workers when serve returns, for whatever reason, and wait for
 	// them before the deferred pool.Close. An expiry, cleanup, recovery,
-	// relay pass or consumed event cut off by the cancel rolls back and is
-	// retried after restart.
+	// seal, relay pass or consumed event cut off by the cancel rolls back
+	// and is retried after restart.
 	workCtx, stopWorkers := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() { sweeper.Run(workCtx) })
+	wg.Go(func() { sealer.Run(workCtx) })
 	wg.Go(func() { cleaner.Run(workCtx) })
 	wg.Go(func() { recovery.Run(workCtx) })
 	for _, w := range eventWorkers {

@@ -45,6 +45,11 @@ type Config struct {
 	LinTimeout                               time.Duration
 	LinFailureDir                            string
 
+	// Tamper applies one journal.tamper per seed once its checks pass,
+	// and fails the seed unless both ledger.Verify and invariant I8 catch
+	// it (ROADMAP M8).
+	Tamper bool
+
 	// MaxConns bounds each seed's connection pool.
 	MaxConns int32
 	// KeepFailedDB keeps a failing seed's database for inspection.
@@ -61,7 +66,8 @@ func DefaultConfig() Config {
 		Dilation: 10, PSPTimeout: time.Second, HoldTimeout: time.Hour,
 		SettleTimeout: 90 * time.Second, MaxConns: 12, KeepFailedDB: true,
 		LinClients: 4, LinAccounts: 2, LinOpsPerClient: 40, LinTimeout: 10 * time.Second,
-		Log: slog.New(slog.DiscardHandler),
+		Tamper: true,
+		Log:    slog.New(slog.DiscardHandler),
 	}
 }
 

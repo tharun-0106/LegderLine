@@ -14,9 +14,10 @@ type pointRange struct {
 	low, high float64
 }
 
-// Points is every DESIGN §4 fault the harness injects. journal.tamper
-// belongs to M8 (hash chain) and hot-account contention to the M9
-// benchmark.
+// Points is every DESIGN §4 fault the harness schedules during the
+// workload. journal.tamper is not scheduled: each seed applies it once,
+// after the clean checks (see tamper.go). Hot-account contention belongs
+// to the M9 benchmark.
 var Points = []pointRange{
 	{faults.ClientRetry, 0.05, 0.25},
 	{faults.ClientConcurrentDup, 0.05, 0.25},

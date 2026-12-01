@@ -131,6 +131,11 @@ func RepoRoot() (string, error) {
 // while another session uses the template, and a concurrent clone counts.
 var cloneMu sync.Mutex
 
+// cloneLockKey is the session advisory lock held around every clone, so
+// that clones from other processes (testdb.Fresh in other test binaries,
+// key testdb.CloneLockKey) never run at the same time as ours.
+const cloneLockKey = 0x1ed6e71e
+
 // cloneDB creates database name as a copy of TemplateDB.
 func cloneDB(ctx context.Context, baseURL, name string) error {
 	cloneMu.Lock()
@@ -139,7 +144,10 @@ func cloneDB(ctx context.Context, baseURL, name string) error {
 	if err != nil {
 		return fmt.Errorf("chaos: connect: %w", err)
 	}
-	defer func() { _ = conn.Close(ctx) }()
+	defer func() { _ = conn.Close(ctx) }() // also releases the advisory lock
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, cloneLockKey); err != nil {
+		return fmt.Errorf("chaos: clone lock: %w", err)
+	}
 	if _, err := conn.Exec(ctx, `CREATE DATABASE `+pgx.Identifier{name}.Sanitize()+
 		` TEMPLATE `+pgx.Identifier{TemplateDB}.Sanitize()); err != nil {
 		return fmt.Errorf("chaos: clone %s: %w", name, err)
