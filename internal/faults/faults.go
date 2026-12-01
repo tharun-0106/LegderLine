@@ -49,6 +49,28 @@ const (
 	BrokerPartition Point = "broker.partition"
 )
 
+// Injection points of the payment service, the sweeper and the chaos
+// workload's clients (DESIGN §4). For the payment service and the clients
+// the id is the request's idempotency key; for the sweeper it is "pass", so
+// the nth arrival is the nth sweep.
+const (
+	// APICrashPreRPC crashes a payment request after Pre-RPC committed and
+	// before the PSP is called.
+	APICrashPreRPC Point = "api.crash.pre_rpc"
+	// APICrashPostRPC crashes a payment request after the PSP charged and
+	// before Post-RPC.
+	APICrashPostRPC Point = "api.crash.post_rpc"
+	// SweeperDelay makes the expiry sweeper skip a pass.
+	SweeperDelay Point = "sweeper.delay"
+	// ClientRetry makes a client re-send a finished request with the same
+	// key.
+	ClientRetry Point = "client.retry"
+	// ClientConcurrentDup makes a client send identical requests at once.
+	ClientConcurrentDup Point = "client.concurrent_dup"
+	// ClientKeyMismatch makes a client reuse a key with a different body.
+	ClientKeyMismatch Point = "client.key_mismatch"
+)
+
 // Injector decides whether a fault fires. id identifies the request (for
 // the PSP, the charge key), so a decision depends on which request reaches
 // the point and not on goroutine scheduling. Implementations are safe for

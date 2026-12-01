@@ -1,0 +1,22 @@
+diff --git a/internal/idempotency/store.go b/internal/idempotency/store.go
+index 34597a8..5bef38b 100644
+--- a/internal/idempotency/store.go
++++ b/internal/idempotency/store.go
+@@ -69,7 +69,7 @@ FOR UPDATE`
+ const sqlTakeLease = `
+ UPDATE idempotency_keys SET locked_until = $3
+ WHERE merchant_id = $1 AND key = $2 AND response_code IS NULL
+-  AND (locked_until IS NULL OR locked_until <= $4)`
++  AND $4::timestamptz IS NOT NULL -- BROKEN ON PURPOSE (chaos teeth check): no lease check`
+ 
+ // The lease conditions shared by every update a lease holder makes:
+ // locked_until is the holder's own expiry, which only ever grows from one
+@@ -160,7 +160,7 @@ func (s *Store) Begin(ctx context.Context, merchantID, key string, hash []byte)
+ 			"Idempotency-Key %q was already used with a different request", key)
+ 	case code != nil:
+ 		return &Response{Code: int(*code), Body: body}, nil, nil
+-	case lockedTill != nil && lockedTill.After(now):
++	case lockedTill != nil && lockedTill.After(now) && false: // BROKEN ON PURPOSE: a live lease no longer refuses
+ 		return nil, nil, ledger.NewError(ledger.CodeInProgress,
+ 			"a request with Idempotency-Key %q is in progress; retry with the same key", key)
+ 	}

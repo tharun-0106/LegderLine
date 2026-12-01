@@ -67,6 +67,13 @@ Any process can crash at any line. Any network message can be lost, delayed or d
 
 **Determinism, honestly stated:** a seed fixes the fault *schedule* (which fault, at which injection point, on which request). Goroutine scheduling and Postgres timing are not simulated, so a seed reproduces the same faults, not a bit-identical execution. Any failing seed is saved and re-run as a regression test.
 
+**Chaos harness (`chaos/`):**
+- **Isolation.** Each seed runs on its own database, cloned from the goose-migrated `ledgerline_chaos_template`, with its own JetStream stream. ledgerd's API, its workers and the mock PSP run in-process, on a fake clock that runs about 10× faster than real time.
+- **Request ids.** Fault decisions use the request's idempotency key. Payment IDs come from an injected source (`payments.Options.NewPaymentID`). The harness derives them from (seed, merchant, key, nth creation for that key), so the mock PSP's per-charge faults follow the seed too.
+- **API crash.** `api.crash.pre_rpc` and `api.crash.post_rpc` abort the request at the injection point. The connection is dropped without a response, nothing more of that request runs, and its idempotency lease stays held until it runs out. The background workers restart with fresh instances. Other requests in flight still run to completion, because Go cannot kill a goroutine, so this only approximates a process crash.
+- **Sweeper delay.** `sweeper.delay` skips one sweep pass.
+- **Settling and checks.** After the workload, faults stop. The harness then waits for recovery, the sweeper and the relay to settle everything, and runs `invariants.Check` plus the caller-side checks of I5 and I7.
+
 ## 5. Transfer state machine
 
 ```mermaid

@@ -11,6 +11,13 @@ export DATABASE_URL
 NATS_URL ?= nats://localhost:4222
 export NATS_URL
 
+# Each chaos seed clones this database (same server as DATABASE_URL).
+CHAOS_DB_URL ?= $(subst /ledgerline?,/ledgerline_chaos_template?,$(DATABASE_URL))
+
+# make chaos SEEDS=500 PARALLEL=4
+SEEDS    ?= 50
+PARALLEL ?= 4
+
 GOOSE_VERSION         := v3.30.2
 GOLANGCI_LINT_VERSION := v2.15.0
 
@@ -19,7 +26,7 @@ GOOSE_TAGS := no_clickhouse no_libsql no_mssql no_mysql no_sqlite3 no_vertica no
 GOOSE      := go run -tags '$(GOOSE_TAGS)' github.com/pressly/goose/v3/cmd/goose@$(GOOSE_VERSION)
 GOLANGCI   := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
-.PHONY: help up down migrate test lint run
+.PHONY: help up down migrate test lint run chaos
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -30,8 +37,10 @@ up: ## Start postgres + nats and wait until healthy
 down: ## Stop postgres + nats
 	docker compose down
 
-migrate: ## Apply migrations to DATABASE_URL
+migrate: ## Apply migrations to DATABASE_URL and the chaos template database
 	$(GOOSE) -dir migrations postgres "$(DATABASE_URL)" up
+	go run ./chaos/cmd/chaos -create-template
+	$(GOOSE) -dir migrations postgres "$(CHAOS_DB_URL)" up
 
 test: ## Unit + integration tests with the race detector
 	go test -race -count=1 ./...
@@ -41,3 +50,6 @@ lint: ## golangci-lint
 
 run: ## Run ledgerd
 	go run ./cmd/ledgerd
+
+chaos: ## Chaos runs (SEEDS=N PARALLEL=P); exits non-zero on any violation
+	go run ./chaos/cmd/chaos -seeds $(SEEDS) -parallel $(PARALLEL)

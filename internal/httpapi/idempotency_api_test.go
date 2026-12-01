@@ -1,4 +1,4 @@
-package main
+package httpapi
 
 import (
 	"context"
@@ -28,7 +28,7 @@ func keyEffects(t *testing.T, pool *pgxpool.Pool, key string) int {
 	var n int
 	require.NoError(t, pool.QueryRow(context.Background(), `
 		SELECT count(DISTINCT transfer_id) FROM transfer_transitions
-		WHERE idem_merchant_id = $1 AND idem_key = $2`, defaultMerchantID, key).Scan(&n))
+		WHERE idem_merchant_id = $1 AND idem_key = $2`, DefaultMerchantID, key).Scan(&n))
 	return n
 }
 
@@ -37,7 +37,7 @@ func storedResponse(t *testing.T, pool *pgxpool.Pool, key string) (exists, store
 	t.Helper()
 	var code *int16
 	err := pool.QueryRow(context.Background(), `
-		SELECT response_code FROM idempotency_keys WHERE merchant_id = $1 AND key = $2`, defaultMerchantID, key).Scan(&code)
+		SELECT response_code FROM idempotency_keys WHERE merchant_id = $1 AND key = $2`, DefaultMerchantID, key).Scan(&code)
 	if err != nil {
 		return false, false
 	}
@@ -157,7 +157,7 @@ func TestAPIConcurrentDuplicate(t *testing.T) {
 		`SELECT count(*) FROM transfers WHERE id = $1`, transferID).Scan(&transfers))
 	require.NoError(t, pool.QueryRow(context.Background(),
 		`SELECT count(*) FROM transfer_transitions WHERE idem_merchant_id = $1 AND idem_key = $2`,
-		defaultMerchantID, key).Scan(&transitions))
+		DefaultMerchantID, key).Scan(&transitions))
 	require.Equal(t, 1, transfers)
 	require.Equal(t, 1, transitions)
 	require.Equal(t, 1, keyEffects(t, pool, key))

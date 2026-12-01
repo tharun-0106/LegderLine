@@ -1,4 +1,4 @@
-package main
+package httpapi
 
 import (
 	"bytes"
@@ -38,7 +38,7 @@ func newAPIClient(t *testing.T) (*apiClient, *pgxpool.Pool) {
 	return newAPIClientFor(t, l, idempotency.NewStore(pool, clk, discardLogger())), pool
 }
 
-func newAPIClientFor(t *testing.T, l ledgerService, keys *idempotency.Store) *apiClient {
+func newAPIClientFor(t *testing.T, l LedgerService, keys *idempotency.Store) *apiClient {
 	return &apiClient{t: t, h: newRouter(l, keys, discardLogger())}
 }
 

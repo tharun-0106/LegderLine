@@ -86,12 +86,12 @@ Build in order. Each milestone is one Claude Code session (`/milestone M<n>`), o
 
 ## M6 — Chaos harness
 
-- [ ] `chaos/` runner: for each seed, start fresh DB schema, ledgerd in-process, mock PSP, workers
-- [ ] Workload generator: concurrent clients doing payments, retries (same key), double-clicks, key mismatches, two-phase transfers
-- [ ] Fault scheduler from seed covering every fault in DESIGN §4, including process "crash" = cancel the context + drop in-memory state at an injection point, then restart components
-- [ ] After workload: let workers settle, then run `invariants.Check` (I1–I7)
-- [ ] Report: per seed and total — faults injected by type, payments, violations; failing seeds written to `chaos/failing_seeds.txt` and re-run by `make test`
-- [ ] `make chaos SEEDS=N`
+- [x] `chaos/` runner: for each seed, start fresh DB schema, ledgerd in-process, mock PSP, workers
+- [x] Workload generator: concurrent clients doing payments, retries (same key), double-clicks, key mismatches, two-phase transfers
+- [x] Fault scheduler from seed covering every fault in DESIGN §4, including process "crash" = cancel the context + drop in-memory state at an injection point, then restart components
+- [x] After workload: let workers settle, then run `invariants.Check` (I1–I7)
+- [x] Report: per seed and total — faults injected by type, payments, violations; failing seeds written to `chaos/failing_seeds.txt` and re-run by `make test`
+- [x] `make chaos SEEDS=N`
 
 **Done when:** `make chaos SEEDS=500` reports 0 violations, and a deliberately broken build (e.g. remove the lease) is caught by some seed. Record that in CHANGELOG — it proves the harness has teeth.
 
