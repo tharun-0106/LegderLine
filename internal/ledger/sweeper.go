@@ -8,6 +8,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/tharun-0106/LegderLine/internal/faults"
 )
 
 // Due pending transfers, oldest deadline first. No locks: each one is
@@ -63,6 +65,15 @@ type Sweeper struct {
 	interval time.Duration
 	batch    int
 	log      *slog.Logger
+	faults   faults.Injector
+}
+
+// WithFaults makes s skip a pass whenever faults.SweeperDelay fires for it
+// (DESIGN §4). The deadline is hard (§5), so a delay only holds funds
+// longer and never changes an outcome.
+func (s *Sweeper) WithFaults(inj faults.Injector) *Sweeper {
+	s.faults = inj
+	return s
 }
 
 // NewSweeper returns a Sweeper that, every interval, expires due transfers
@@ -74,7 +85,7 @@ func NewSweeper(l *Ledger, interval time.Duration, batch int, log *slog.Logger) 
 	if batch < 1 {
 		return nil, errors.New("sweeper: batch must be positive")
 	}
-	return &Sweeper{l: l, interval: interval, batch: batch, log: log}, nil
+	return &Sweeper{l: l, interval: interval, batch: batch, log: log, faults: faults.Noop{}}, nil
 }
 
 // Run sweeps on every tick until ctx is cancelled. It does not sweep at
@@ -93,6 +104,10 @@ func (s *Sweeper) Run(ctx context.Context) {
 }
 
 func (s *Sweeper) sweep(ctx context.Context) {
+	if s.faults.Fire(faults.SweeperDelay, "pass") {
+		s.log.WarnContext(ctx, "injected sweeper delay: skipping this pass")
+		return
+	}
 	for ctx.Err() == nil {
 		expired, selected, err := s.l.expireDue(ctx, s.batch)
 		if expired > 0 {

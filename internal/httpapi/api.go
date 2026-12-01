@@ -1,4 +1,4 @@
-package main
+package httpapi
 
 import (
 	"context"
@@ -17,8 +17,8 @@ import (
 	"github.com/tharun-0106/LegderLine/internal/ledger"
 )
 
-// ledgerService is what the HTTP API needs from the ledger.
-type ledgerService interface {
+// LedgerService is what the HTTP API needs from the ledger.
+type LedgerService interface {
 	CreateAccount(ctx context.Context, n ledger.NewAccount) (ledger.Account, error)
 	GetAccount(ctx context.Context, id uuid.UUID) (ledger.Account, error)
 	CreateTransfer(ctx context.Context, n ledger.NewTransfer) (ledger.Transfer, bool, error)
@@ -27,11 +27,11 @@ type ledgerService interface {
 	ListEntries(ctx context.Context, accountID uuid.UUID, after int64, limit int) ([]ledger.Entry, bool, error)
 }
 
-var _ ledgerService = (*ledger.Ledger)(nil)
+var _ LedgerService = (*ledger.Ledger)(nil)
 
 type api struct {
-	ledger   ledgerService
-	payments paymentService
+	ledger   LedgerService
+	payments PaymentService
 	log      *slog.Logger
 }
 

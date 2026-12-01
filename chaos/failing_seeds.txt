@@ -1,0 +1,3 @@
+# Chaos seeds that found a violation, one per line. `make chaos` appends
+# failing seeds here; `make test` re-runs every one (TestFailingSeeds), so
+# a fixed bug stays fixed. Remove a seed only with the fix that made it pass.

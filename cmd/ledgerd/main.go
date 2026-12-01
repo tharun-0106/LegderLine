@@ -18,6 +18,7 @@ import (
 
 	"github.com/tharun-0106/LegderLine/internal/clock"
 	"github.com/tharun-0106/LegderLine/internal/faults"
+	"github.com/tharun-0106/LegderLine/internal/httpapi"
 	"github.com/tharun-0106/LegderLine/internal/idempotency"
 	"github.com/tharun-0106/LegderLine/internal/ledger"
 	"github.com/tharun-0106/LegderLine/internal/notifications"
@@ -127,7 +128,7 @@ func run(ctx context.Context, getenv func(string) string, stdout io.Writer) erro
 		stopWorkers()
 		wg.Wait()
 	}()
-	h := newRouterWith(routerConfig{ledger: led, keys: keys, payments: pay, log: log})
+	h := httpapi.NewRouter(httpapi.Config{Ledger: led, Keys: keys, Payments: pay, Log: log})
 	return serve(ctx, ln, h, cfg.ShutdownTimeout, log)
 }
 

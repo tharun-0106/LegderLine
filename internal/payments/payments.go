@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/tharun-0106/LegderLine/internal/clock"
+	"github.com/tharun-0106/LegderLine/internal/faults"
 	"github.com/tharun-0106/LegderLine/internal/idempotency"
 	"github.com/tharun-0106/LegderLine/internal/ledger"
 	"github.com/tharun-0106/LegderLine/internal/psp"
@@ -91,7 +92,20 @@ type Options struct {
 	// HoldTimeout is how long a payment's pending transfer reserves funds.
 	// It must be far longer than the PSP outcome takes to resolve.
 	HoldTimeout time.Duration
+	// Faults decides the api.crash.* faults (DESIGN §4); nil injects none.
+	Faults faults.Injector
+	// NewPaymentID returns the ID of a payment created under merchantID's
+	// key; nil uses a random UUID. The chaos harness derives IDs from its
+	// seed, so that PSP faults, which the mock decides by payment ID, follow
+	// the seed.
+	NewPaymentID func(merchantID, key string) uuid.UUID
 }
+
+// ErrCrashed is returned by Create when an api.crash.* fault fired. Like a
+// process crash at that line, nothing more runs for the request: the
+// handler must drop the connection without answering, so the idempotency
+// lease stays held until it runs out and the recovery worker takes over.
+var ErrCrashed = errors.New("payments: request crashed (injected fault)")
 
 // Service runs payments. It is safe for concurrent use.
 type Service struct {
@@ -101,6 +115,8 @@ type Service struct {
 	clock  clock.Clock
 	log    *slog.Logger
 	hold   int64 // seconds
+	faults faults.Injector
+	newID  func(merchantID, key string) uuid.UUID
 }
 
 // New returns a Service.
@@ -110,7 +126,15 @@ func New(pool *pgxpool.Pool, l Ledger, client psp.Client, clk clock.Clock, log *
 		return nil, fmt.Errorf("payments: hold timeout must be whole seconds between 1s and %ds, got %s",
 			ledger.MaxTimeoutSeconds, opts.HoldTimeout)
 	}
-	return &Service{pool: pool, ledger: l, psp: client, clock: clk, log: log, hold: secs}, nil
+	s := &Service{pool: pool, ledger: l, psp: client, clock: clk, log: log, hold: secs,
+		faults: opts.Faults, newID: opts.NewPaymentID}
+	if s.faults == nil {
+		s.faults = faults.Noop{}
+	}
+	if s.newID == nil {
+		s.newID = func(string, string) uuid.UUID { return uuid.New() }
+	}
+	return s, nil
 }
 
 const paymentColumns = `p.id, p.merchant_id, p.idempotency_key, p.amount, p.currency, p.status,
@@ -160,6 +184,10 @@ func (s *Service) Create(ctx context.Context, lease Lease, n NewPayment) (Paymen
 	switch pt := lease.RecoveryPoint(); pt {
 	case idempotency.PointStarted:
 		p, err = s.preRPC(ctx, lease, n)
+		if err == nil && s.faults.Fire(faults.APICrashPreRPC, lease.Key()) {
+			log.WarnContext(ctx, "injected crash after pre-rpc", "payment_id", p.ID)
+			return Payment{}, ErrCrashed
+		}
 	case PointPendingCreated:
 		p, err = s.byKey(ctx, lease.MerchantID(), lease.Key())
 		if err == nil {
@@ -177,7 +205,7 @@ func (s *Service) Create(ctx context.Context, lease Lease, n NewPayment) (Paymen
 	if p.Status == StatusPending {
 		// The PSP call and Post-RPC finish even if the client goes away;
 		// the PSP client's timeout bounds them.
-		p, err = s.chargeAndSettle(context.WithoutCancel(ctx), p)
+		p, err = s.chargeAndSettle(context.WithoutCancel(ctx), p, lease.Key())
 		if err != nil {
 			return p, err
 		}
@@ -204,7 +232,7 @@ func (s *Service) preRPC(ctx context.Context, lease Lease, n NewPayment) (Paymen
 	}
 	defer func() { _ = tx.Rollback(ctx) }() // no-op after Commit
 
-	paymentID, transferID := uuid.New(), uuid.New()
+	paymentID, transferID := s.newID(lease.MerchantID(), lease.Key()), uuid.New()
 	tr, _, err := s.ledger.CreateTransferTx(ctx, tx, ledger.NewTransfer{
 		ID: transferID, DebitAccount: n.DebitAccount, CreditAccount: n.CreditAccount,
 		Amount: n.Amount, Currency: n.Currency, Pending: true, TimeoutSeconds: s.hold,
@@ -247,8 +275,9 @@ func (s *Service) byKey(ctx context.Context, merchantID, key string) (Payment, e
 }
 
 // chargeAndSettle is RPC + Post-RPC. An indeterminate PSP answer leaves the
-// payment pending and is not an error here.
-func (s *Service) chargeAndSettle(ctx context.Context, p Payment) (Payment, error) {
+// payment pending and is not an error here. requestKey is the key of the
+// request running it, which decides the api.crash.post_rpc fault.
+func (s *Service) chargeAndSettle(ctx context.Context, p Payment, requestKey string) (Payment, error) {
 	log := s.log.With("payment_id", p.ID, "idempotency_key", p.IdempotencyKey)
 	ch, err := s.psp.Charge(ctx, psp.ChargeRequest{Key: p.PSPKey(), Amount: p.Amount, Currency: p.Currency})
 	if err != nil {
@@ -256,6 +285,10 @@ func (s *Service) chargeAndSettle(ctx context.Context, p Payment) (Payment, erro
 		// retry or the recovery worker settles it.
 		log.WarnContext(ctx, "psp charge outcome unknown; payment left pending", "error", err)
 		return p, nil
+	}
+	if s.faults.Fire(faults.APICrashPostRPC, requestKey) {
+		log.WarnContext(ctx, "injected crash after psp charge")
+		return p, ErrCrashed
 	}
 	return s.settle(ctx, p.ID, ch)
 }

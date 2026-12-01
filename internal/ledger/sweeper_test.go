@@ -3,6 +3,7 @@ package ledger_test
 import (
 	"context"
 	"log/slog"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/tharun-0106/LegderLine/internal/clock"
+	"github.com/tharun-0106/LegderLine/internal/faults"
 	"github.com/tharun-0106/LegderLine/internal/ledger"
 )
 
@@ -122,6 +124,61 @@ func TestSweeper(t *testing.T) {
 		}
 		requireInvariants(t, pool)
 	})
+
+	t.Run("sweeper.delay skips passes", func(t *testing.T) {
+		l, pool, clk := newSweepLedger(t)
+		w, dst := funded(t, l, 10_000), wallet(t, l)
+		due := mustTransfer(t, l, pending(w, dst, 100, 30))
+
+		// The deadline passes before the sweeper starts, so each 10s
+		// advance below is exactly one tick.
+		clk.Advance(30 * time.Second)
+		inj := &delayFirst{n: 2}
+		s, err := ledger.NewSweeper(l, 10*time.Second, 10, slog.New(slog.DiscardHandler))
+		require.NoError(t, err)
+		s.WithFaults(inj)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan struct{})
+		go func() {
+			s.Run(ctx)
+			close(done)
+		}()
+		require.Eventually(t, func() bool { return clk.Waiters() > 0 }, 5*time.Second, time.Millisecond)
+
+		// The first two passes are skipped.
+		for pass := int32(1); pass <= 2; pass++ {
+			clk.Advance(10 * time.Second)
+			require.Eventually(t, func() bool { return inj.passes.Load() >= pass }, 5*time.Second, time.Millisecond)
+			require.Equal(t, ledger.StatusPending, statusOf(t, pool, due.ID), "pass %d was delayed", pass)
+		}
+		// The next pass expires it.
+		require.Eventually(t, func() bool {
+			if statusOf(t, pool, due.ID) == ledger.StatusExpired {
+				return true
+			}
+			clk.Advance(10 * time.Second)
+			return false
+		}, 20*time.Second, 50*time.Millisecond)
+
+		cancel()
+		<-done
+		requireInvariants(t, pool)
+	})
+}
+
+// delayFirst fires faults.SweeperDelay for the first n passes and counts
+// every pass.
+type delayFirst struct {
+	n      int32
+	passes atomic.Int32
+}
+
+func (d *delayFirst) Fire(p faults.Point, id string) bool {
+	if p != faults.SweeperDelay || id != "pass" {
+		return false
+	}
+	return d.passes.Add(1) <= d.n
 }
 
 func TestNewSweeperValidation(t *testing.T) {

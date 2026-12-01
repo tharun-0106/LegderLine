@@ -1,4 +1,4 @@
-package main
+package httpapi
 
 import (
 	"context"
@@ -16,14 +16,14 @@ import (
 	"github.com/tharun-0106/LegderLine/internal/psp"
 )
 
-// paymentService is what the HTTP API needs from the payment service.
-type paymentService interface {
+// PaymentService is what the HTTP API needs from the payment service.
+type PaymentService interface {
 	Create(ctx context.Context, lease payments.Lease, n payments.NewPayment) (payments.Payment, error)
 	Get(ctx context.Context, id uuid.UUID) (payments.Payment, error)
 	HandleWebhook(ctx context.Context, ev psp.Event) (payments.WebhookResult, error)
 }
 
-var _ paymentService = (*payments.Service)(nil)
+var _ PaymentService = (*payments.Service)(nil)
 
 type createPaymentRequest struct {
 	Amount        int64     `json:"amount"`
@@ -77,6 +77,13 @@ func (a *api) createPayment(w http.ResponseWriter, r *http.Request) {
 	p, err := a.payments.Create(r.Context(), lease, payments.NewPayment{
 		Amount: req.Amount, Currency: req.Currency, DebitAccount: req.DebitAccount, CreditAccount: req.CreditAccount,
 	})
+	if errors.Is(err, payments.ErrCrashed) {
+		// An injected crash (DESIGN §4): drop the connection without an
+		// answer. The panic unwinds past the idempotency middleware, so,
+		// as after a real crash, the lease is neither completed nor
+		// released and the recovery worker takes over once it runs out.
+		panic(http.ErrAbortHandler)
+	}
 	if err != nil {
 		a.writeError(w, r, err, "payment_id", p.ID, "idempotency_key", lease.Key())
 		return

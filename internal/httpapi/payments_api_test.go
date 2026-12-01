@@ -1,4 +1,4 @@
-package main
+package httpapi
 
 import (
 	"context"
@@ -93,12 +93,12 @@ func newPayEnv(t *testing.T, in faults.Injector) *payEnv {
 	pspSrv, err := mock.Serve(ctx, m)
 	require.NoError(t, err)
 	svc, err := payments.New(pool, l, psp.NewHTTPClient(pspSrv.URL, pspTimeout), clk, log,
-		payments.Options{HoldTimeout: 24 * time.Hour})
+		payments.Options{HoldTimeout: 24 * time.Hour, Faults: in})
 	require.NoError(t, err)
 	merchant := "test-" + uuid.NewString()
-	srv := httptest.NewServer(newRouterWith(routerConfig{
-		ledger: l, keys: keys, payments: svc, log: log,
-		merchant: func(*http.Request) string { return merchant },
+	srv := httptest.NewServer(NewRouter(Config{
+		Ledger: l, Keys: keys, Payments: svc, Log: log,
+		Merchant: func(*http.Request) string { return merchant },
 	}))
 	m.SetWebhookURL(srv.URL + "/v1/webhooks/psp")
 	rec, err := payments.NewRecovery(svc, keys, time.Second, 100, log)
@@ -544,7 +544,7 @@ func TestPaymentFaultWebhookBeforePostRPC(t *testing.T) {
 			require.Equal(t, 1, e.count(`
 				SELECT count(*) FROM transfer_transitions
 				WHERE transfer_id = $1 AND from_status = 'pending' AND idem_merchant_id = $2 AND idem_key = $3`,
-				p.TransferID, pspMerchantID, deliveries[0].Event.ID))
+				p.TransferID, PSPMerchantID, deliveries[0].Event.ID))
 			e.settle()
 		})
 	}

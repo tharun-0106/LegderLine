@@ -7,35 +7,18 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/tharun-0106/LegderLine/internal/httpapi"
 	"github.com/tharun-0106/LegderLine/internal/invariants"
 	"github.com/tharun-0106/LegderLine/internal/testdb"
 )
 
 func discardLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
-
-func TestHealthz(t *testing.T) {
-	t.Parallel()
-	rec := httptest.NewRecorder()
-	newRouter(nil, nil, discardLogger()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
-	require.JSONEq(t, `{"status":"ok"}`, rec.Body.String())
-}
-
-func TestHealthzRejectsOtherMethods(t *testing.T) {
-	t.Parallel()
-	rec := httptest.NewRecorder()
-	newRouter(nil, nil, discardLogger()).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/healthz", nil))
-	require.Equal(t, http.StatusMethodNotAllowed, rec.Code)
-}
 
 func listen(t *testing.T) net.Listener {
 	t.Helper()
@@ -72,7 +55,7 @@ func TestServeGracefulShutdown(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", newRouter(nil, nil, discardLogger()))
+	mux.Handle("GET /healthz", httpapi.NewRouter(httpapi.Config{Log: discardLogger()}))
 	mux.HandleFunc("GET /slow", func(w http.ResponseWriter, _ *http.Request) {
 		close(entered)
 		<-release

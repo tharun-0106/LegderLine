@@ -114,13 +114,19 @@ type env struct {
 
 func newEnv(t *testing.T, hold time.Duration) *env {
 	t.Helper()
+	return newEnvWith(t, payments.Options{HoldTimeout: hold})
+}
+
+// newEnvWith is newEnv with the service's options.
+func newEnvWith(t *testing.T, opts payments.Options) *env {
+	t.Helper()
 	pool := testdb.Pool(t)
 	clk := clock.NewFake(epoch)
 	log := testLog()
 	l := ledger.New(pool, clk, log)
 	keys := idempotency.NewStore(pool, clk, log)
 	f := &fakePSP{}
-	svc, err := payments.New(pool, l, f, clk, log, payments.Options{HoldTimeout: hold})
+	svc, err := payments.New(pool, l, f, clk, log, opts)
 	require.NoError(t, err)
 	rec, err := payments.NewRecovery(svc, keys, time.Second, 2, log)
 	require.NoError(t, err)
