@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"strconv"
 	"time"
+
+	"github.com/tharun-0106/LegderLine/internal/ledger"
 )
 
 // config is ledgerd's runtime configuration, read from the environment.
@@ -73,6 +75,16 @@ type config struct {
 	// crashed relay's events are published again after it
 	// (OUTBOX_CLAIM_TIMEOUT, Go duration, default 30s).
 	OutboxClaimTimeout time.Duration
+	// WriteMode is how transfers are created (LEDGER_WRITE_MODE: rowlock |
+	// singlewriter, default rowlock; DESIGN §6).
+	WriteMode ledger.WriteMode
+	// LedgerShards is the number of shard writers in singlewriter mode; each
+	// holds a pool connection while it runs a batch (LEDGER_SHARDS, positive
+	// integer, default 2).
+	LedgerShards int
+	// LedgerBatchSize is the most transfers one shard transaction applies in
+	// singlewriter mode (LEDGER_BATCH_SIZE, positive integer, default 100).
+	LedgerBatchSize int
 }
 
 const (
@@ -121,6 +133,10 @@ func loadConfig(getenv func(string) string) (config, error) {
 		OutboxRelayInterval: defaultOutboxRelayInterval,
 		OutboxRelayBatch:    defaultOutboxRelayBatch,
 		OutboxClaimTimeout:  defaultOutboxClaimTimeout,
+
+		WriteMode:       ledger.WriteRowLock,
+		LedgerShards:    ledger.DefaultShards,
+		LedgerBatchSize: ledger.DefaultBatchSize,
 	}
 	if v := getenv("LEDGERD_ADDR"); v != "" {
 		cfg.Addr = v
@@ -166,6 +182,8 @@ func loadConfig(getenv func(string) string) (config, error) {
 		{"IDEMPOTENCY_CLEANUP_BATCH", &cfg.IdempotencyCleanupBatch},
 		{"RECOVERY_BATCH", &cfg.RecoveryBatch},
 		{"OUTBOX_RELAY_BATCH", &cfg.OutboxRelayBatch},
+		{"LEDGER_SHARDS", &cfg.LedgerShards},
+		{"LEDGER_BATCH_SIZE", &cfg.LedgerBatchSize},
 	} {
 		v := getenv(b.name)
 		if v == "" {
@@ -177,6 +195,11 @@ func loadConfig(getenv func(string) string) (config, error) {
 		}
 		*b.dst = n
 	}
+	mode, err := ledger.ParseWriteMode(getenv("LEDGER_WRITE_MODE"))
+	if err != nil {
+		return config{}, fmt.Errorf("LEDGER_WRITE_MODE: %w", err)
+	}
+	cfg.WriteMode = mode
 	cfg.PSPURL = getenv("PSP_URL")
 	cfg.NATSURL = getenv("NATS_URL")
 	if v := getenv("OUTBOX_STREAM"); v != "" {

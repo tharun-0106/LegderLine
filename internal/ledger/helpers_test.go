@@ -31,7 +31,7 @@ func newLedgerAt(t *testing.T, start time.Time) (*ledger.Ledger, *pgxpool.Pool, 
 	t.Helper()
 	pool := testdb.Pool(t)
 	clk := clock.NewFake(start)
-	return ledger.New(pool, clk, slog.New(slog.DiscardHandler)), pool, clk
+	return testdb.Ledger(t, pool, clk, slog.New(slog.DiscardHandler)), pool, clk
 }
 
 // requireInvariants is the last step of every integration test (CLAUDE.md

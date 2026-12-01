@@ -116,11 +116,11 @@ Build in order. Each milestone is one Claude Code session (`/milestone M<n>`), o
 
 ## M9 — Hot account + benchmarks
 
-- [ ] `singlewriter` write path (DESIGN §6) behind `LEDGER_WRITE_MODE`
-- [ ] Both write paths pass the same test suite and chaos runs
-- [ ] `bench/`: load generator with configurable concurrency and hot-account skew (0%, 50%, 90%)
-- [ ] Measure transfers/s and p50/p99/p999; write tables to `docs/RESULTS.md` along with machine specs
-- [ ] `make bench`
+- [x] `singlewriter` write path (DESIGN §6) behind `LEDGER_WRITE_MODE`
+- [x] Both write paths pass the same test suite and chaos runs
+- [x] `bench/`: load generator with configurable concurrency and hot-account skew (0%, 50%, 90%)
+- [x] Measure transfers/s and p50/p99/p999; write tables to `docs/RESULTS.md` along with machine specs
+- [x] `make bench`
 
 **Done when:** RESULTS.md has a comparison table produced by one command.
 

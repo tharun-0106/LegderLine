@@ -123,7 +123,7 @@ func newEnvWith(t *testing.T, opts payments.Options) *env {
 	pool := testdb.Pool(t)
 	clk := clock.NewFake(epoch)
 	log := testLog()
-	l := ledger.New(pool, clk, log)
+	l := testdb.Ledger(t, pool, clk, log)
 	keys := idempotency.NewStore(pool, clk, log)
 	f := &fakePSP{}
 	svc, err := payments.New(pool, l, f, clk, log, opts)

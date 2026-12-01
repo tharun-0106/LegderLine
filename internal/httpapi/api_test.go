@@ -34,7 +34,7 @@ func newAPIClient(t *testing.T) (*apiClient, *pgxpool.Pool) {
 	t.Helper()
 	pool := testdb.Pool(t)
 	clk := clock.NewFake(apiEpoch)
-	l := ledger.New(pool, clk, discardLogger())
+	l := testdb.Ledger(t, pool, clk, discardLogger())
 	return newAPIClientFor(t, l, idempotency.NewStore(pool, clk, discardLogger())), pool
 }
 

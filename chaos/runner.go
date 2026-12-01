@@ -13,12 +13,15 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/tharun-0106/LegderLine/internal/faults"
+	"github.com/tharun-0106/LegderLine/internal/ledger"
 )
 
 // Result is one seed's run.
 type Result struct {
-	Seed     uint64
-	Duration time.Duration
+	Seed uint64
+	// WriteMode is the ledger write path the seed ran on.
+	WriteMode ledger.WriteMode
+	Duration  time.Duration
 	// Workload and Settle are how long those phases took.
 	Workload, Settle time.Duration
 	// Ops is how many operations the clients started, Requests how many
@@ -59,7 +62,7 @@ func (r Result) Failed() bool { return len(r.Violations) > 0 || r.Err != nil }
 // settle phase, then every invariant (CLAUDE.md rule 7).
 func Run(ctx context.Context, cfg Config, js jetstream.JetStream, runID string, seed uint64) (res Result) {
 	start := time.Now()
-	res.Seed = seed
+	res.Seed, res.WriteMode = seed, WriteModeFor(cfg.WriteMode, seed)
 	defer func() { res.Duration = time.Since(start) }()
 
 	e, err := newEnv(ctx, cfg, js, runID, seed)

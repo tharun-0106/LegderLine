@@ -56,7 +56,7 @@ func TestVerify(t *testing.T) {
 	ctx := context.Background()
 	pool := testdb.Fresh(t)
 	url := pool.Config().ConnString()
-	l := ledger.New(pool, clock.NewFake(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)), slog.New(slog.DiscardHandler))
+	l := testdb.Ledger(t, pool, clock.NewFake(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)), slog.New(slog.DiscardHandler))
 	src, err := l.CreateAccount(ctx, ledger.NewAccount{Currency: "INR", NormalBalance: ledger.NormalCredit, AllowNegative: true})
 	require.NoError(t, err)
 	dst, err := l.CreateAccount(ctx, ledger.NewAccount{Currency: "INR", NormalBalance: ledger.NormalCredit})

@@ -42,7 +42,7 @@ linters:
         path: '(^|[/\\])internal[/\\]clock[/\\]'
       - linters: [forbidigo]
         path: _test\.go$
-      # internal/testdb is imported only from tests (it retries a clone).
+      # internal/testdb is imported only from tests and bench/ (it retries a clone).
       - linters: [forbidigo]
         path: '(^|[/\\])internal[/\\]testdb[/\\]'
       # G404 flags every math/rand use, including the seeded *rand.Rand that

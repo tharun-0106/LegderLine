@@ -60,12 +60,35 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)`
 // different fields the error is exists_with_different_fields. A rejected
 // transfer (validation_failed, not_found, insufficient_funds) stores
 // nothing, so its ID stays free.
+//
+// In singlewriter mode the transfer is created by its shard's writer, in a
+// batch with others (singlewriter.go); the results are the same.
 func (l *Ledger) CreateTransfer(ctx context.Context, n NewTransfer) (t Transfer, created bool, err error) {
 	if err := n.validate(); err != nil {
 		return Transfer{}, false, err
 	}
 	log := l.log.With("transfer_id", n.ID)
+	if l.sw != nil {
+		t, created, err = l.sw.submit(ctx, n)
+	} else {
+		t, created, err = l.createRowLock(ctx, n)
+	}
+	if err != nil {
+		if CodeOf(err) == CodeInternal {
+			log.ErrorContext(ctx, "create transfer failed", "error", err)
+		}
+		return Transfer{}, false, err
+	}
+	if created {
+		log.InfoContext(ctx, "transfer created", "status", t.Status,
+			"debit_account", t.DebitAccount, "credit_account", t.CreditAccount, "amount", t.Amount)
+	}
+	return t, created, nil
+}
 
+// createRowLock is CreateTransfer on the rowlock path: one transaction per
+// transfer.
+func (l *Ledger) createRowLock(ctx context.Context, n NewTransfer) (Transfer, bool, error) {
 	// Fast path for retries. Correctness does not depend on it: the
 	// conflicting insert below catches a transfer created after this read.
 	existing, err := l.getTransfer(ctx, n.ID)
@@ -76,19 +99,14 @@ func (l *Ledger) CreateTransfer(ctx context.Context, n NewTransfer) (t Transfer,
 		return Transfer{}, false, errInternal(err, "get transfer %s", n.ID)
 	}
 
-	t, created, err = l.createTransferTx(ctx, n)
+	t, created, err := l.createTransferTx(ctx, n)
 	if err != nil {
-		if CodeOf(err) == CodeInternal {
-			log.ErrorContext(ctx, "create transfer failed", "error", err)
-		}
 		return Transfer{}, false, err
 	}
 	if !created {
 		// A concurrent create with the same ID won.
 		return sameOrConflict(t, n)
 	}
-	log.InfoContext(ctx, "transfer created", "status", t.Status,
-		"debit_account", t.DebitAccount, "credit_account", t.CreditAccount, "amount", t.Amount)
 	return t, true, nil
 }
 
@@ -141,10 +159,8 @@ func (l *Ledger) createIn(ctx context.Context, tx pgx.Tx, n NewTransfer) (t Tran
 	if err != nil {
 		return Transfer{}, false, err
 	}
-	for _, a := range []Account{debit, credit} {
-		if a.Currency != n.Currency {
-			return Transfer{}, false, errValidation("account %s has currency %s, transfer has %s", a.ID, a.Currency, n.Currency)
-		}
+	if err := checkCurrency(n, debit, credit); err != nil {
+		return Transfer{}, false, err
 	}
 
 	now := l.clock.Now()
@@ -175,23 +191,10 @@ func (l *Ledger) createIn(ctx context.Context, tx pgx.Tx, n NewTransfer) (t Tran
 		return Transfer{}, false, errInternal(err, "insert transfer")
 	}
 
-	debitKind, creditKind := KindPostDebit, KindPostCredit
-	dCounter, cCounter := &debit.DebitsPosted, &credit.CreditsPosted
-	if n.Pending {
-		debitKind, creditKind = KindPendingDebit, KindPendingCredit
-		dCounter, cCounter = &debit.DebitsPending, &credit.CreditsPending
-	}
-	var ok bool
-	if *dCounter, ok = addChecked(*dCounter, n.Amount); !ok {
-		return Transfer{}, false, errValidation("amount would overflow the counters of account %s", debit.ID)
-	}
-	if *cCounter, ok = addChecked(*cCounter, n.Amount); !ok {
-		return Transfer{}, false, errValidation("amount would overflow the counters of account %s", credit.ID)
-	}
-	if err := checkBalances(debit, credit); err != nil {
+	debitKind, creditKind, err := applyCreate(&debit, &credit, n)
+	if err != nil {
 		return Transfer{}, false, err
 	}
-
 	if err := writeCounters(ctx, tx, debit, credit); err != nil {
 		return Transfer{}, false, err
 	}
@@ -202,6 +205,42 @@ func (l *Ledger) createIn(ctx context.Context, tx pgx.Tx, n NewTransfer) (t Tran
 		return Transfer{}, false, err
 	}
 	return t, true, nil
+}
+
+// checkCurrency requires both accounts to hold the transfer's currency.
+func checkCurrency(n NewTransfer, accts ...Account) error {
+	for _, a := range accts {
+		if a.Currency != n.Currency {
+			return errValidation("account %s has currency %s, transfer has %s", a.ID, a.Currency, n.Currency)
+		}
+	}
+	return nil
+}
+
+// applyCreate adds a new transfer's amount to the counters of its locked
+// accounts (posted, or pending with n.Pending) and checks I3 and overflow
+// on the result. It returns the journal entry kinds to write. On error the
+// accounts may be partly changed, so callers that go on must pass copies.
+// Both write paths decide through it, so they accept and reject the same
+// transfers.
+func applyCreate(debit, credit *Account, n NewTransfer) (debitKind, creditKind EntryKind, err error) {
+	debitKind, creditKind = KindPostDebit, KindPostCredit
+	dCounter, cCounter := &debit.DebitsPosted, &credit.CreditsPosted
+	if n.Pending {
+		debitKind, creditKind = KindPendingDebit, KindPendingCredit
+		dCounter, cCounter = &debit.DebitsPending, &credit.CreditsPending
+	}
+	var ok bool
+	if *dCounter, ok = addChecked(*dCounter, n.Amount); !ok {
+		return "", "", errValidation("amount would overflow the counters of account %s", debit.ID)
+	}
+	if *cCounter, ok = addChecked(*cCounter, n.Amount); !ok {
+		return "", "", errValidation("amount would overflow the counters of account %s", credit.ID)
+	}
+	if err := checkBalances(*debit, *credit); err != nil {
+		return "", "", err
+	}
+	return debitKind, creditKind, nil
 }
 
 // lockAccounts locks the two accounts FOR UPDATE in ascending ID order, so

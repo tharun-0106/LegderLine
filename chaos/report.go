@@ -40,8 +40,8 @@ func WriteSeedLine(w io.Writer, r Result) {
 			tamper += "(MISSED)"
 		}
 	}
-	_, _ = fmt.Fprintf(w, "seed %-6d %-22s %6.1fs (load %.1fs, settle %.1fs)  ops=%d reqs=%d payments=%s faults=%d restarts=%d/%d lin=%d/%d tamper=%s\n",
-		r.Seed, status, r.Duration.Seconds(), r.Workload.Seconds(), r.Settle.Seconds(), r.Ops, r.Requests,
+	_, _ = fmt.Fprintf(w, "seed %-6d %-22s %-12s %6.1fs (load %.1fs, settle %.1fs)  ops=%d reqs=%d payments=%s faults=%d restarts=%d/%d lin=%d/%d tamper=%s\n",
+		r.Seed, status, r.WriteMode, r.Duration.Seconds(), r.Workload.Seconds(), r.Settle.Seconds(), r.Ops, r.Requests,
 		formatCounts(r.Payments), fired, r.WorkerRestarts, r.RelayRestarts, r.LinOps, r.LinHistories, tamper)
 	if r.Err != nil {
 		_, _ = fmt.Fprintf(w, "    error: %v\n", r.Err)
@@ -66,7 +66,9 @@ func WriteSummary(w io.Writer, results []Result, elapsed time.Duration) {
 	fired := map[faults.Point]int{}
 	outcomes := map[string]int{}
 	tampered, detected := map[TamperKind]int{}, map[TamperKind]int{}
+	modes := map[string]int{}
 	for _, r := range results {
+		modes[string(r.WriteMode)]++
 		if r.Tamper != nil {
 			tampered[r.Tamper.Kind]++
 			if r.TamperDetected {
@@ -105,6 +107,7 @@ func WriteSummary(w io.Writer, results []Result, elapsed time.Duration) {
 	if len(failing) > 0 {
 		p("failing: %s\n", strings.Join(failing, " "))
 	}
+	p("write paths: %s\n", formatCounts(modes))
 	p("ops: %d   requests: %d   unresolved by clients (settled later): %d\n", ops, reqs, unresolved)
 	p("payments: %s   (settled vs left pending)\n", formatCounts(payments))
 	p("worker restarts after api crashes: %d   relay restarts after relay crashes: %d\n", restarts, relays)

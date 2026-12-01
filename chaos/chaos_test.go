@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/tharun-0106/LegderLine/chaos"
+	"github.com/tharun-0106/LegderLine/internal/ledger"
 )
 
 // testConfig is DefaultConfig pointed at the docker-compose services,
@@ -41,6 +42,7 @@ func requireClean(t *testing.T, cfg chaos.Config, seeds []uint64) {
 		t.Log(strings.TrimSpace(b.String()))
 		require.False(t, r.Failed(), "seed %d failed:\n%s", r.Seed, b.String())
 		require.Positive(t, r.Ops)
+		require.Equal(t, chaos.WriteModeFor(cfg.WriteMode, r.Seed), r.WriteMode)
 		if cfg.LinClients > 0 {
 			require.Positive(t, r.LinOps, "seed %d recorded no linearizability history", r.Seed)
 			require.Equal(t, cfg.LinAccounts, r.LinHistories)
@@ -66,12 +68,22 @@ func TestFailingSeeds(t *testing.T) {
 	requireClean(t, testConfig(t), seeds)
 }
 
-// TestSmoke keeps the harness itself working: two small seeds run clean.
+// TestSmoke keeps the harness itself working: two small seeds run clean,
+// one on each write path.
 func TestSmoke(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	cfg.Clients, cfg.OpsPerClient = 4, 8
+	require.Equal(t, chaos.WriteAlternate, cfg.WriteMode)
 	requireClean(t, cfg, []uint64{1, 2})
+}
+
+func TestWriteModeFor(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, ledger.WriteRowLock, chaos.WriteModeFor(chaos.WriteAlternate, 1))
+	require.Equal(t, ledger.WriteSingleWriter, chaos.WriteModeFor(chaos.WriteAlternate, 2))
+	require.Equal(t, ledger.WriteSingleWriter, chaos.WriteModeFor("singlewriter", 1))
+	require.Equal(t, ledger.WriteRowLock, chaos.WriteModeFor("rowlock", 2))
 }
 
 func TestFailingSeedsFile(t *testing.T) {

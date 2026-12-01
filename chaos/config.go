@@ -2,9 +2,36 @@ package chaos
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/tharun-0106/LegderLine/internal/ledger"
 )
+
+// WriteAlternate runs odd seeds on the rowlock write path and even seeds on
+// the singlewriter path, so both paths face the same chaos runs (ROADMAP
+// M9) and each seed's path is reproducible.
+const WriteAlternate = "alternate"
+
+// Shard settings of a singlewriter seed: few, small shards, so the workload
+// both batches and crosses shards.
+const (
+	chaosShards    = 4
+	chaosBatchSize = 16
+)
+
+// WriteModeFor returns the ledger write mode seed runs in under mode
+// (rowlock, singlewriter or WriteAlternate).
+func WriteModeFor(mode string, seed uint64) ledger.WriteMode {
+	if mode == WriteAlternate {
+		if seed%2 == 0 {
+			return ledger.WriteSingleWriter
+		}
+		return ledger.WriteRowLock
+	}
+	return ledger.WriteMode(mode)
+}
 
 // Config configures chaos runs.
 type Config struct {
@@ -50,6 +77,10 @@ type Config struct {
 	// it (ROADMAP M8).
 	Tamper bool
 
+	// WriteMode is the ledger write path: "rowlock", "singlewriter" or
+	// WriteAlternate.
+	WriteMode string
+
 	// MaxConns bounds each seed's connection pool.
 	MaxConns int32
 	// KeepFailedDB keeps a failing seed's database for inspection.
@@ -66,8 +97,8 @@ func DefaultConfig() Config {
 		Dilation: 10, PSPTimeout: time.Second, HoldTimeout: time.Hour,
 		SettleTimeout: 90 * time.Second, MaxConns: 12, KeepFailedDB: true,
 		LinClients: 4, LinAccounts: 2, LinOpsPerClient: 40, LinTimeout: 10 * time.Second,
-		Tamper: true,
-		Log:    slog.New(slog.DiscardHandler),
+		Tamper: true, WriteMode: WriteAlternate,
+		Log: slog.New(slog.DiscardHandler),
 	}
 }
 
@@ -91,6 +122,12 @@ func (c Config) validate() error {
 		return errors.New("chaos: the linearizability check needs LinAccounts ≥ 1 and a positive LinTimeout")
 	case c.MaxConns < 4:
 		return errors.New("chaos: MaxConns must be at least 4")
+	}
+	if c.WriteMode != WriteAlternate {
+		if _, err := ledger.ParseWriteMode(c.WriteMode); err != nil || c.WriteMode == "" {
+			return fmt.Errorf("chaos: WriteMode must be %q, %q or %q, got %q",
+				ledger.WriteRowLock, ledger.WriteSingleWriter, WriteAlternate, c.WriteMode)
+		}
 	}
 	if c.Log == nil {
 		return errors.New("chaos: Log is required")

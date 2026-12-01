@@ -70,7 +70,7 @@ func TestEntryHashMatchesSQL(t *testing.T) {
 func freshLedger(t *testing.T) (*ledger.Ledger, *pgxpool.Pool) {
 	t.Helper()
 	pool := testdb.Fresh(t)
-	return ledger.New(pool, clock.NewFake(epoch), slog.New(slog.DiscardHandler)), pool
+	return testdb.Ledger(t, pool, clock.NewFake(epoch), slog.New(slog.DiscardHandler)), pool
 }
 
 func requireVerified(t *testing.T, pool *pgxpool.Pool) ledger.Report {

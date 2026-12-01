@@ -2,7 +2,7 @@
 // Postgres (DATABASE_URL, set by the Makefile). Every database it hands out
 // is a fresh clone of the goose-migrated template, so a test binary never
 // sees the data of earlier runs or of other packages. It is imported only
-// from tests.
+// from tests, and from bench/ for Clone.
 package testdb
 
 import (

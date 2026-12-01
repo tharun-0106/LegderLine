@@ -18,10 +18,13 @@ type Ledger struct {
 	pool  *pgxpool.Pool
 	clock clock.Clock
 	log   *slog.Logger
+	// sw is the single writer that creates transfers in singlewriter mode
+	// (see Open); nil in rowlock mode.
+	sw *singleWriter
 }
 
-// New returns a Ledger that stores data through pool, takes timestamps
-// from clk and logs to log.
+// New returns a rowlock-mode Ledger that stores data through pool, takes
+// timestamps from clk and logs to log. Open selects the write mode.
 func New(pool *pgxpool.Pool, clk clock.Clock, log *slog.Logger) *Ledger {
 	return &Ledger{pool: pool, clock: clk, log: log}
 }

@@ -152,7 +152,7 @@ func TestCheckDetects(t *testing.T) {
 func seed(t *testing.T, pool *pgxpool.Pool) (src, w ledger.Account) {
 	t.Helper()
 	ctx := context.Background()
-	l := ledger.New(pool, clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)), slog.New(slog.DiscardHandler))
+	l := testdb.Ledger(t, pool, clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)), slog.New(slog.DiscardHandler))
 	src, err := l.CreateAccount(ctx, ledger.NewAccount{Currency: "INR", NormalBalance: ledger.NormalCredit, AllowNegative: true})
 	require.NoError(t, err)
 	w, err = l.CreateAccount(ctx, ledger.NewAccount{Currency: "INR", NormalBalance: ledger.NormalCredit})
@@ -172,7 +172,7 @@ func TestCheckDetectsI6(t *testing.T) {
 	t.Parallel()
 	pool := testdb.Pool(t)
 	ctx := context.Background()
-	l := ledger.New(pool, clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)), slog.New(slog.DiscardHandler))
+	l := testdb.Ledger(t, pool, clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)), slog.New(slog.DiscardHandler))
 	src, w := seed(t, pool) // w holds 100
 	create := func(n ledger.NewTransfer) ledger.Transfer {
 		tr, _, err := l.CreateTransfer(ctx, n)
@@ -311,7 +311,7 @@ func TestCheckDetectsI4(t *testing.T) {
 	pool := testdb.Pool(t)
 	ctx := context.Background()
 	epoch := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	l := ledger.New(pool, clock.NewFake(epoch), slog.New(slog.DiscardHandler))
+	l := testdb.Ledger(t, pool, clock.NewFake(epoch), slog.New(slog.DiscardHandler))
 	src, w := seed(t, pool) // w holds 100
 	merchant := "test-" + uuid.NewString()
 	keyed := func(key string) context.Context { return ledger.WithIdempotencyKey(ctx, merchant, key) }
