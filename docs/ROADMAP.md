@@ -97,10 +97,10 @@ Build in order. Each milestone is one Claude Code session (`/milestone M<n>`), o
 
 ## M7 — Linearizability check
 
-- [ ] Record client-side histories (call, return, timestamps) for single-account operations: transfer in/out and balance reads
-- [ ] Porcupine model for an account balance with non-negative constraint
-- [ ] Run inside chaos runs on a subset of accounts; fail on non-linearizable history
-- [ ] Optional: write HTML visualisation for a failing history
+- [x] Record client-side histories (call, return, timestamps) for single-account operations: transfer in/out and balance reads
+- [x] Porcupine model for an account balance with non-negative constraint
+- [x] Run inside chaos runs on a subset of accounts; fail on non-linearizable history
+- [x] Optional: write HTML visualisation for a failing history
 
 **Done when:** histories from 100 chaos seeds check clean.
 

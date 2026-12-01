@@ -67,3 +67,15 @@
   - The HTTP layer moved from `cmd/ledgerd` to `internal/httpapi`, unchanged, so the harness can run it.
 - Done when: `make chaos SEEDS=500` gave 0 violations and 0 harness errors in 33m14s, with 80,000 ops, 48,002 payments (43,922 succeeded, 4,080 failed, none left pending) and all 17 fault points firing (from 1,593 relay crashes to 7,686 client retries).
 - Teeth: `git apply chaos/testdata/broken-no-lease.patch` lets a live lease be taken again. `go run ./chaos/cmd/chaos -seeds 10 -record=false` then failed 8 of 10 seeds, with 48 I4 violations ("key 'default'/'c2-o2': touched 3 transfers") and 151 client-side replay/duplicate mismatches. Revert with `git apply -R`.
+
+## M7 — Linearizability check (2026-12-01)
+
+- Added `chaos/model.go` (a porcupine model of one account's balance with the no-overdraft rule, partitioned by account) and `chaos/history.go` (the history recorder, the linearizability clients, resolution of unanswered operations, and the check plus visualisation). The dependency is `github.com/anishathalye/porcupine` v1.3.1. Each seed now runs 4 extra clients × 40 ops (deposits, withdrawals, balance reads) on 2 accounts of their own, alongside the workload and under the same client faults. A non-linearizable history fails the seed and writes `chaos/lin-failures/seed-<n>-<account>.html` (gitignored). New `Config.Lin*` fields, `-lin-clients`/`-lin-ops` flags, `lin=<ops>/<histories>` in the seed line and a linearizability line in the summary.
+- Decisions (added to DESIGN §4):
+  - The check uses dedicated accounts, because recovery, webhooks and the sweeper move payment money with no client operation to record.
+  - An operation spans from its first send to its definite answer. Client-fault re-sends after the answer are excluded.
+  - An unanswered transfer is resolved after shutdown by its client-chosen ID: if it exists, it took effect with return = +∞; if not, it is dropped.
+  - A porcupine timeout is a harness error, not a violation.
+  - `call` was split into `callAt` to expose the answer time.
+- Done when: `make chaos SEEDS=100` gave 0 violations and 0 harness errors in 6m23s, with 200 histories (16,000 ops) checked clean and all 17 fault points firing.
+- Teeth: `git apply chaos/testdata/broken-stale-read.patch` makes every other `GET /v1/accounts/{id}` answer from a cache. `go run ./chaos/cmd/chaos -seeds 10 -record=false` then failed all 10 seeds, flagging all 20 histories as non-linearizable, with no I1–I7 or contract violation. Only this check catches stale reads. Revert with `git apply -R`.

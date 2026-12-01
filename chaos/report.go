@@ -33,9 +33,9 @@ func WriteSeedLine(w io.Writer, r Result) {
 	for _, n := range r.Faults {
 		fired += n
 	}
-	_, _ = fmt.Fprintf(w, "seed %-6d %-22s %6.1fs (load %.1fs, settle %.1fs)  ops=%d reqs=%d payments=%s faults=%d restarts=%d/%d\n",
+	_, _ = fmt.Fprintf(w, "seed %-6d %-22s %6.1fs (load %.1fs, settle %.1fs)  ops=%d reqs=%d payments=%s faults=%d restarts=%d/%d lin=%d/%d\n",
 		r.Seed, status, r.Duration.Seconds(), r.Workload.Seconds(), r.Settle.Seconds(), r.Ops, r.Requests,
-		formatCounts(r.Payments), fired, r.WorkerRestarts, r.RelayRestarts)
+		formatCounts(r.Payments), fired, r.WorkerRestarts, r.RelayRestarts, r.LinOps, r.LinHistories)
 	if r.Err != nil {
 		_, _ = fmt.Fprintf(w, "    error: %v\n", r.Err)
 	}
@@ -54,6 +54,7 @@ func WriteSummary(w io.Writer, results []Result, elapsed time.Duration) {
 	var failing []string
 	violations, errs := 0, 0
 	var ops, reqs, unresolved, restarts, relays int64
+	linOps, linHistories, linViolations := 0, 0, 0
 	payments := map[string]int{}
 	fired := map[faults.Point]int{}
 	outcomes := map[string]int{}
@@ -67,6 +68,12 @@ func WriteSummary(w io.Writer, results []Result, elapsed time.Duration) {
 		}
 		ops, reqs, unresolved = ops+r.Ops, reqs+r.Requests, unresolved+r.Unresolved
 		restarts, relays = restarts+r.WorkerRestarts, relays+r.RelayRestarts
+		linOps, linHistories = linOps+r.LinOps, linHistories+r.LinHistories
+		for _, v := range r.Violations {
+			if strings.HasPrefix(v, linViolationPrefix) {
+				linViolations++
+			}
+		}
 		for k, v := range r.Payments {
 			payments[k] += v
 		}
@@ -88,6 +95,7 @@ func WriteSummary(w io.Writer, results []Result, elapsed time.Duration) {
 	p("payments: %s   (settled vs left pending)\n", formatCounts(payments))
 	p("worker restarts after api crashes: %d   relay restarts after relay crashes: %d\n", restarts, relays)
 	p("definite answers: %s\n", formatCounts(outcomes))
+	p("linearizability: histories checked %d (%d ops), violations %d\n", linHistories, linOps, linViolations)
 	p("\nfaults injected by type:\n")
 	for _, pr := range Points {
 		mark := ""
