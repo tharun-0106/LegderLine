@@ -59,8 +59,11 @@ run: ## Run ledgerd
 verify: ## Verify the journal hash chain and sealed segments of DATABASE_URL
 	go run ./cmd/ledgerctl verify
 
-bench: ## Benchmarks rowlock vs singlewriter at hot-account skew 0/50/90%; writes docs/RESULTS.md
+# bench and chaos clone the migrated template database, so they migrate
+# first (a no-op when current). From a fresh clone,
+# `make up && make chaos SEEDS=500 && make bench` is all it takes.
+bench: migrate ## Benchmarks rowlock vs singlewriter at hot-account skew 0/50/90%; writes docs/RESULTS.md
 	go run ./bench/cmd/bench -out docs/RESULTS.md
 
-chaos: ## Chaos runs (SEEDS=N PARALLEL=P); exits non-zero on any violation
-	go run ./chaos/cmd/chaos -seeds $(SEEDS) -parallel $(PARALLEL)
+chaos: migrate ## Chaos runs (SEEDS=N PARALLEL=P); writes docs/RESULTS.md; exits non-zero on any violation
+	go run ./chaos/cmd/chaos -seeds $(SEEDS) -parallel $(PARALLEL) -out docs/RESULTS.md

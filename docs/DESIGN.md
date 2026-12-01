@@ -275,7 +275,7 @@ In-process HTTP server (`internal/psp/mock`) with:
 
 ## 12. Metrics to publish (docs/RESULTS.md)
 
-- Chaos: seeds run, faults injected by type, invariant violations (target 0), payments settled vs left pending.
+- Chaos: seeds run, faults injected by type, invariant violations (target 0), payments settled vs left pending. `make chaos` (`-out`) writes these, with the linearizability and tamper-detection totals, between `<!-- chaos:begin -->` and `<!-- chaos:end -->` in RESULTS.md, whether or not the run passed.
 - Linearizability: histories checked, violations.
 - Bench: transfers/s and p50/p99/p999 latency for rowlock vs singlewriter at hot-account write skew 0%, 50%, 90%. `make bench` (`bench/`) drives `ledger.CreateTransfer` in-process, without HTTP or the idempotency layer, so it isolates the write path. It uses closed-loop clients (64 by default) sending single-phase transfers. Each run gets a fresh database cloned from the migrated template, with 1,000 funded wallets and one hot account. A transfer pays the hot account with probability = skew; otherwise it moves money between two random wallets. Each run has 3s of warmup and 15s measured, and ends with `invariants.Check`. The tables, with machine specs, go between `<!-- bench:begin -->` and `<!-- bench:end -->` in RESULTS.md.
 - Tamper detection: injected tampering cases detected / total.
