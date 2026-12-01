@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 
@@ -141,7 +142,8 @@ func TestRunServesAndStops(t *testing.T) {
 	// payments other tests keep in the shared database (to the real clock
 	// every fake lease has expired), so make sure none ticks during this test.
 	env := envMap(map[string]string{"LEDGERD_ADDR": "127.0.0.1:0", "DATABASE_URL": pool.Config().ConnString(),
-		"SWEEPER_INTERVAL": "1h", "IDEMPOTENCY_CLEANUP_INTERVAL": "1h", "RECOVERY_INTERVAL": "1h"})
+		"SWEEPER_INTERVAL": "1h", "IDEMPOTENCY_CLEANUP_INTERVAL": "1h", "RECOVERY_INTERVAL": "1h",
+		testdb.WriteModeEnv: os.Getenv(testdb.WriteModeEnv)})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	pr, pw := io.Pipe()
@@ -153,12 +155,14 @@ func TestRunServesAndStops(t *testing.T) {
 	}()
 
 	var line struct {
-		Msg  string `json:"msg"`
-		Addr string `json:"addr"`
+		Msg       string `json:"msg"`
+		Addr      string `json:"addr"`
+		WriteMode string `json:"write_mode"`
 	}
 	dec := json.NewDecoder(pr)
 	require.NoError(t, dec.Decode(&line))
 	require.Equal(t, "listening", line.Msg)
+	require.Equal(t, string(testdb.WriteMode(t)), line.WriteMode)
 	go func() { _, _ = io.Copy(io.Discard, io.MultiReader(dec.Buffered(), pr)) }()
 
 	resp, err := get("http://" + line.Addr + "/healthz")

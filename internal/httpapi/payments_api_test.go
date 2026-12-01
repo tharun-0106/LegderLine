@@ -87,7 +87,7 @@ func newPayEnv(t *testing.T, in faults.Injector) *payEnv {
 	pool := testdb.Pool(t)
 	clk := clock.NewFake(apiEpoch)
 	log := discardLogger()
-	l := ledger.New(pool, clk, log)
+	l := testdb.Ledger(t, pool, clk, log)
 	keys := idempotency.NewStore(pool, clk, log)
 	m := mock.New(mock.Options{Clock: clk, Faults: in, WebhookDelay: time.Minute, Log: log})
 	pspSrv, err := mock.Serve(ctx, m)

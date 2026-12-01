@@ -156,7 +156,7 @@ func TestCheckLinResolvesUnanswered(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := testdb.Pool(t)
-	l := ledger.New(pool, clock.NewFake(epoch), slog.New(slog.DiscardHandler))
+	l := testdb.Ledger(t, pool, clock.NewFake(epoch), slog.New(slog.DiscardHandler))
 	src, err := l.CreateAccount(ctx, ledger.NewAccount{Currency: currency, NormalBalance: ledger.NormalCredit, AllowNegative: true})
 	require.NoError(t, err)
 	wallet, err := l.CreateAccount(ctx, ledger.NewAccount{Currency: currency, NormalBalance: ledger.NormalCredit})

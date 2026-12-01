@@ -59,7 +59,15 @@ func run(ctx context.Context, getenv func(string) string, stdout io.Writer) erro
 		return fmt.Errorf("database ping: %w", err)
 	}
 	clk := clock.Real{}
-	led := ledger.New(pool, clk, log)
+	led, err := ledger.Open(pool, clk, log, ledger.Options{
+		WriteMode: cfg.WriteMode, Shards: cfg.LedgerShards, BatchSize: cfg.LedgerBatchSize,
+	})
+	if err != nil {
+		return err
+	}
+	// Runs after the server and workers have stopped (deferred later) and
+	// before pool.Close (deferred earlier).
+	defer led.Close()
 	sweeper, err := ledger.NewSweeper(led, cfg.SweeperInterval, cfg.SweeperBatch, log)
 	if err != nil {
 		return err
@@ -79,7 +87,7 @@ func run(ctx context.Context, getenv func(string) string, stdout io.Writer) erro
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", cfg.Addr, err)
 	}
-	log.Info("listening", "addr", ln.Addr().String())
+	log.Info("listening", "addr", ln.Addr().String(), "write_mode", led.WriteMode())
 
 	pspURL := cfg.PSPURL
 	if pspURL == "" {

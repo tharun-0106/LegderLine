@@ -162,6 +162,20 @@ flowchart TB
 
 - **rowlock:** `SELECT ... FOR UPDATE` on both accounts (locked in ascending ID order to avoid deadlocks), check, write, commit.
 - **singlewriter:** accounts are hashed into N shards; each shard has one goroutine that drains a channel of transfer requests, applies up to B per DB transaction, and replies to each caller. Cross-shard transfers lock shards in ascending order. Selected via config `LEDGER_WRITE_MODE`.
+  - **Scope.** Only `CreateTransfer` (single-phase and pending) goes through the shards. Post, void, expiry and the payment service's `*Tx` calls write inside a caller's transaction or a transaction of their own, so they stay on the per-transaction code in both modes.
+  - **Coexistence.** A batch still locks every account it touches `FOR UPDATE`, in ascending ID order, in one statement, and appends the journal last, under the `journal_head` lock. So shard writers, the per-transaction paths and other ledgerd processes can share accounts, and rule 9 holds in both modes. Batching saves one account lock, one counter update and one journal append per transfer on a hot account; it does not replace the locks.
+  - **Routing.** shard(account) = FNV-1a(UUID bytes) mod N. A transfer goes to the lower of its two accounts' shards. That shard's goroutine holds its own shard mutex for each batch and takes the mutexes of any higher shards the batch touches, in ascending order, so no deadlock is possible.
+  - **Batch.** The goroutine waits for one request, then takes whatever else is queued, up to B, without a timer. Requests whose caller has already gone are answered `internal` and not applied. In one transaction, it does the following:
+    1. Lock the batch's accounts.
+    2. Read which transfer IDs already exist.
+    3. Decide every request in arrival order against the in-memory counters, with the same rules as rowlock: an existing ID wins, then not_found, then currency, then overflow and I3. A repeated ID within the batch is treated like an existing one. A rejected request writes nothing.
+    4. Bulk-insert the accepted transfers. If an ID was inserted meanwhile by a writer outside the shards, re-run the batch (at most 3 times).
+    5. Write each account's counters once. `version` grows by the number of transfers applied, as with rowlock.
+    6. Make one journal append, then the creating transitions, each with its own request's idempotency key (I4).
+    7. Commit.
+  - **Errors.** A batch-level failure (a DB error, a failed commit) answers **every** request in the batch `internal` (indeterminate), including requests that would have been rejected. Their rejection was judged against state that may never have committed. A caller whose context ends while it waits also gets `internal`, because the batch may still apply its transfer.
+  - **Config.** `LEDGER_SHARDS` (default 2, because every batch appends under the one `journal_head` lock, so more shards only shrink batches) and `LEDGER_BATCH_SIZE` (default 100). Each shard holds one pool connection while it runs a batch. `ledger.Open` starts the shard goroutines and `Close` stops them after their running batch; requests still queued get `internal`.
+  - **Testing.** `make test` runs the ledger, invariants, httpapi, payments and cmd suites a second time with `LEDGER_WRITE_MODE=singlewriter`. `make chaos` alternates by seed (`-write-mode alternate`): odd seeds rowlock, even seeds singlewriter.
 
 ## 7. Data model (Postgres 16)
 
@@ -263,5 +277,5 @@ In-process HTTP server (`internal/psp/mock`) with:
 
 - Chaos: seeds run, faults injected by type, invariant violations (target 0), payments settled vs left pending.
 - Linearizability: histories checked, violations.
-- Bench: transfers/s and p50/p99/p999 latency for rowlock vs singlewriter at hot-account write skew 0%, 50%, 90%.
+- Bench: transfers/s and p50/p99/p999 latency for rowlock vs singlewriter at hot-account write skew 0%, 50%, 90%. `make bench` (`bench/`) drives `ledger.CreateTransfer` in-process, without HTTP or the idempotency layer, so it isolates the write path. It uses closed-loop clients (64 by default) sending single-phase transfers. Each run gets a fresh database cloned from the migrated template, with 1,000 funded wallets and one hot account. A transfer pays the hot account with probability = skew; otherwise it moves money between two random wallets. Each run has 3s of warmup and 15s measured, and ends with `invariants.Check`. The tables, with machine specs, go between `<!-- bench:begin -->` and `<!-- bench:end -->` in RESULTS.md.
 - Tamper detection: injected tampering cases detected / total.

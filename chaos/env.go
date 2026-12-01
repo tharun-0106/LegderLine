@@ -113,7 +113,11 @@ func newEnv(ctx context.Context, cfg Config, js jetstream.JetStream, runID strin
 	e.clock = clock.NewFake(epoch)
 	e.stopClock = driveClock(e.clock, time.Duration(cfg.Dilation)*clockTick)
 
-	e.ledger = ledger.New(e.pool, e.clock, e.log)
+	if e.ledger, err = ledger.Open(e.pool, e.clock, e.log, ledger.Options{
+		WriteMode: WriteModeFor(cfg.WriteMode, seed), Shards: chaosShards, BatchSize: chaosBatchSize,
+	}); err != nil {
+		return e, err
+	}
 	e.keys = idempotency.NewStore(e.pool, e.clock, e.log)
 
 	// The mock PSP sends webhooks to the API, which is not listening yet.
@@ -208,6 +212,9 @@ func (e *env) close(ctx context.Context, drop bool) {
 	e.quiet()
 	if e.stopClock != nil {
 		e.stopClock()
+	}
+	if e.ledger != nil {
+		e.ledger.Close()
 	}
 	if e.pool != nil {
 		e.pool.Close()

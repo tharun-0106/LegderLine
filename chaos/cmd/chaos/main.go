@@ -42,6 +42,8 @@ func run() int {
 	flag.BoolVar(&cfg.KeepFailedDB, "keep-failed-db", cfg.KeepFailedDB, "keep a failing seed's database")
 	flag.IntVar(&cfg.LinClients, "lin-clients", cfg.LinClients, "linearizability clients per seed (0 turns the check off)")
 	flag.IntVar(&cfg.LinOpsPerClient, "lin-ops", cfg.LinOpsPerClient, "operations per linearizability client")
+	flag.StringVar(&cfg.WriteMode, "write-mode", cfg.WriteMode,
+		"ledger write path: rowlock, singlewriter, or alternate (odd seeds rowlock, even seeds singlewriter)")
 	flag.BoolVar(&cfg.Tamper, "tamper", cfg.Tamper, "tamper with each seed's journal after its checks; fail unless detected")
 	flag.Parse()
 
@@ -75,8 +77,8 @@ func run() int {
 			list = append(list, *start+uint64(i)) //nolint:gosec // G115: i is a non-negative flag value
 		}
 	}
-	fmt.Printf("chaos: %d seeds, %d at a time, %d clients x %d ops, %d linearizability clients x %d ops, dilation %dx\n",
-		len(list), *parallel, cfg.Clients, cfg.OpsPerClient, cfg.LinClients, cfg.LinOpsPerClient, cfg.Dilation)
+	fmt.Printf("chaos: %d seeds, %d at a time, %d clients x %d ops, %d linearizability clients x %d ops, dilation %dx, write mode %s\n",
+		len(list), *parallel, cfg.Clients, cfg.OpsPerClient, cfg.LinClients, cfg.LinOpsPerClient, cfg.Dilation, cfg.WriteMode)
 
 	began := time.Now()
 	results, err := chaos.RunMany(ctx, cfg, list, *parallel, func(r chaos.Result) { chaos.WriteSeedLine(os.Stdout, r) })
