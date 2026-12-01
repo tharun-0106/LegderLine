@@ -36,7 +36,11 @@ type Result struct {
 	// WorkerRestarts counts restarts of the workers after api crashes;
 	// RelayRestarts counts relays replaced after relay crashes.
 	WorkerRestarts, RelayRestarts int64
-	// Violations are broken invariants and contract breaks.
+	// LinOps is how many operations the linearizability histories hold,
+	// and LinHistories how many per-account histories were checked.
+	LinOps, LinHistories int
+	// Violations are broken invariants, contract breaks and
+	// non-linearizable histories.
 	Violations []string
 	// KeptDB names the seed's database when it was kept after a failure.
 	KeptDB string
@@ -80,6 +84,12 @@ func Run(ctx context.Context, cfg Config, js jetstream.JetStream, runID string, 
 	e.quiet()
 	if res.Err == nil {
 		res.Violations, res.Err = e.check(ctx)
+	}
+	if res.Err == nil && cfg.LinClients > 0 {
+		var lc linCheck
+		lc, res.Err = e.checkLin(ctx, w.lin)
+		res.LinOps, res.LinHistories = lc.ops, lc.histories
+		res.Violations = append(res.Violations, lc.violations...)
 	}
 	res.Violations = append(w.violations, res.Violations...)
 	res.Ops, res.Requests, res.Unresolved = w.ops.Load(), w.requests.Load(), w.unresolved.Load()

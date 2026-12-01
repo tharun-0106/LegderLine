@@ -40,6 +40,8 @@ func run() int {
 	flag.IntVar(&cfg.OpsPerClient, "ops", cfg.OpsPerClient, "operations per client")
 	flag.IntVar(&cfg.Dilation, "dilation", cfg.Dilation, "fake-clock speed-up over real time")
 	flag.BoolVar(&cfg.KeepFailedDB, "keep-failed-db", cfg.KeepFailedDB, "keep a failing seed's database")
+	flag.IntVar(&cfg.LinClients, "lin-clients", cfg.LinClients, "linearizability clients per seed (0 turns the check off)")
+	flag.IntVar(&cfg.LinOpsPerClient, "lin-ops", cfg.LinOpsPerClient, "operations per linearizability client")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -59,6 +61,7 @@ func run() int {
 		return 2
 	}
 	cfg.MigrationsDir = filepath.Join(root, "migrations")
+	cfg.LinFailureDir = filepath.Join(root, "chaos", "lin-failures")
 	if *verbose {
 		cfg.Log = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	}
@@ -71,8 +74,8 @@ func run() int {
 			list = append(list, *start+uint64(i)) //nolint:gosec // G115: i is a non-negative flag value
 		}
 	}
-	fmt.Printf("chaos: %d seeds, %d at a time, %d clients x %d ops, dilation %dx\n",
-		len(list), *parallel, cfg.Clients, cfg.OpsPerClient, cfg.Dilation)
+	fmt.Printf("chaos: %d seeds, %d at a time, %d clients x %d ops, %d linearizability clients x %d ops, dilation %dx\n",
+		len(list), *parallel, cfg.Clients, cfg.OpsPerClient, cfg.LinClients, cfg.LinOpsPerClient, cfg.Dilation)
 
 	began := time.Now()
 	results, err := chaos.RunMany(ctx, cfg, list, *parallel, func(r chaos.Result) { chaos.WriteSeedLine(os.Stdout, r) })

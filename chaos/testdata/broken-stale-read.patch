@@ -1,0 +1,52 @@
+diff --git a/internal/httpapi/api.go b/internal/httpapi/api.go
+index 4dd2843..f2c03d0 100644
+--- a/internal/httpapi/api.go
++++ b/internal/httpapi/api.go
+@@ -9,6 +9,7 @@ import (
+ 	"net/http"
+ 	"reflect"
+ 	"strconv"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/go-chi/chi/v5"
+@@ -33,6 +34,12 @@ type api struct {
+ 	ledger   LedgerService
+ 	payments PaymentService
+ 	log      *slog.Logger
++
++	// BROKEN ON PURPOSE (chaos/testdata/broken-stale-read.patch): every
++	// other balance read is answered from a cache, so reads can be stale.
++	staleMu sync.Mutex
++	stale   map[uuid.UUID]ledger.Account
++	staleN  int
+ }
+ 
+ const (
+@@ -168,11 +175,26 @@ func (a *api) getAccount(w http.ResponseWriter, r *http.Request) {
+ 		a.writeError(w, r, err)
+ 		return
+ 	}
++	a.staleMu.Lock()
++	cached, ok := a.stale[id]
++	a.staleN++
++	serveStale := ok && a.staleN%2 == 0
++	a.staleMu.Unlock()
++	if serveStale {
++		writeJSON(w, http.StatusOK, toAccountJSON(cached))
++		return
++	}
+ 	acct, err := a.ledger.GetAccount(r.Context(), id)
+ 	if err != nil {
+ 		a.writeError(w, r, err)
+ 		return
+ 	}
++	a.staleMu.Lock()
++	if a.stale == nil {
++		a.stale = map[uuid.UUID]ledger.Account{}
++	}
++	a.stale[id] = acct
++	a.staleMu.Unlock()
+ 	writeJSON(w, http.StatusOK, toAccountJSON(acct))
+ }
+ 

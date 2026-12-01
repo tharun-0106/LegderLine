@@ -35,6 +35,16 @@ type Config struct {
 	// SettleTimeout bounds, in real time, how long the system may take to
 	// settle once the workload stopped; whatever is left is a violation.
 	SettleTimeout time.Duration
+	// LinClients run alongside the workload's clients, each performing
+	// LinOpsPerClient single-account operations on LinAccounts accounts of
+	// their own; their histories are checked for linearizability (ROADMAP
+	// M7). LinClients = 0 turns the check off. LinTimeout bounds the check
+	// of one account's history; LinFailureDir, if set, receives an HTML
+	// visualisation of each non-linearizable history.
+	LinClients, LinAccounts, LinOpsPerClient int
+	LinTimeout                               time.Duration
+	LinFailureDir                            string
+
 	// MaxConns bounds each seed's connection pool.
 	MaxConns int32
 	// KeepFailedDB keeps a failing seed's database for inspection.
@@ -50,6 +60,7 @@ func DefaultConfig() Config {
 		Clients: 8, OpsPerClient: 20, MaxAttempts: 6,
 		Dilation: 10, PSPTimeout: time.Second, HoldTimeout: time.Hour,
 		SettleTimeout: 90 * time.Second, MaxConns: 12, KeepFailedDB: true,
+		LinClients: 4, LinAccounts: 2, LinOpsPerClient: 40, LinTimeout: 10 * time.Second,
 		Log: slog.New(slog.DiscardHandler),
 	}
 }
@@ -68,6 +79,10 @@ func (c Config) validate() error {
 		return errors.New("chaos: Dilation must be at least 1")
 	case c.PSPTimeout <= 0 || c.HoldTimeout <= 0 || c.SettleTimeout <= 0:
 		return errors.New("chaos: timeouts must be positive")
+	case c.LinClients < 0 || c.LinOpsPerClient < 0:
+		return errors.New("chaos: LinClients and LinOpsPerClient must not be negative")
+	case c.LinClients > 0 && (c.LinAccounts < 1 || c.LinTimeout <= 0):
+		return errors.New("chaos: the linearizability check needs LinAccounts ≥ 1 and a positive LinTimeout")
 	case c.MaxConns < 4:
 		return errors.New("chaos: MaxConns must be at least 4")
 	}

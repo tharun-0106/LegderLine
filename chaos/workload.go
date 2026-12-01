@@ -40,6 +40,12 @@ type workload struct {
 
 	customers, merchants []uuid.UUID
 
+	// The linearizability accounts and their allow_negative counterpart;
+	// only the linearizability clients touch them (ROADMAP M7).
+	linSource   uuid.UUID
+	linAccounts []uuid.UUID
+	lin         *linHistory
+
 	mu         sync.Mutex
 	violations []string
 	outcomes   map[string]int
@@ -51,7 +57,7 @@ type workload struct {
 func newWorkload(e *env) *workload {
 	tr := &http.Transport{MaxIdleConnsPerHost: e.cfg.Clients * dupCopies}
 	return &workload{
-		e: e, outcomes: map[string]int{},
+		e: e, outcomes: map[string]int{}, lin: newLinHistory(),
 		// Above the PSP timeout plus a webhook delivered before the
 		// response, so the client never gives up on a live request.
 		http: &http.Client{Transport: tr, Timeout: 30 * time.Second},
@@ -148,6 +154,13 @@ func (w *workload) checkContract(method, path, key string, r response) {
 // request, or reuses the key with another body; each checks the answer
 // the protocol promises (DESIGN §8).
 func (w *workload) call(ctx context.Context, jitter *rand.Rand, method, path, key, body string) response {
+	r, _ := w.callAt(ctx, jitter, method, path, key, body)
+	return r
+}
+
+// callAt is call that also returns when the definite answer arrived,
+// before the client faults' re-sends (for the linearizability history).
+func (w *workload) callAt(ctx context.Context, jitter *rand.Rand, method, path, key, body string) (response, time.Time) {
 	in := w.e.inj
 	var r response
 	if in.Fire(faults.ClientConcurrentDup, key) {
@@ -159,9 +172,10 @@ func (w *workload) call(ctx context.Context, jitter *rand.Rand, method, path, ke
 		sleep(ctx, backoff(attempt, jitter))
 		r = w.send(ctx, method, path, key, body)
 	}
+	answered := time.Now()
 	if r.indeterminate() {
 		w.unresolved.Add(1) // the settle phase resolves it
-		return r
+		return r, answered
 	}
 	w.mu.Lock()
 	w.outcomes[r.label()]++
@@ -180,7 +194,7 @@ func (w *workload) call(ctx context.Context, jitter *rand.Rand, method, path, ke
 			w.violate("client.key_mismatch: key %s reused with another body got %s, want 422 key_reused", key, other)
 		}
 	}
-	return r
+	return r, answered
 }
 
 // concurrent sends dupCopies identical requests at once. One runs; the
@@ -297,6 +311,19 @@ func (w *workload) setup(ctx context.Context) error {
 		}
 		w.merchants = append(w.merchants, id)
 	}
+	if w.e.cfg.LinClients == 0 {
+		return nil
+	}
+	if w.linSource, err = account("setup-lin-source", true); err != nil {
+		return err
+	}
+	for i := range w.e.cfg.LinAccounts {
+		id, err := account(fmt.Sprintf("setup-lin-%d", i), false)
+		if err != nil {
+			return err
+		}
+		w.linAccounts = append(w.linAccounts, id)
+	}
 	return nil
 }
 
@@ -310,11 +337,15 @@ func (w *workload) retry(ctx context.Context, jitter *rand.Rand, method, path, k
 	return r
 }
 
-// run runs every client to the end of its plan.
+// run runs every client, and alongside them the linearizability clients,
+// to the end of its plan.
 func (w *workload) run(ctx context.Context) {
 	var wg sync.WaitGroup
 	for c := range w.e.cfg.Clients {
 		wg.Go(func() { w.client(ctx, c) })
+	}
+	for c := range w.e.cfg.LinClients {
+		wg.Go(func() { w.linClient(ctx, c) })
 	}
 	wg.Wait()
 }

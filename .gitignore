@@ -13,3 +13,6 @@ dist/
 *.test
 *.out
 coverage.*
+
+# Visualisations of non-linearizable chaos histories
+chaos/lin-failures/

@@ -41,6 +41,10 @@ func requireClean(t *testing.T, cfg chaos.Config, seeds []uint64) {
 		t.Log(strings.TrimSpace(b.String()))
 		require.False(t, r.Failed(), "seed %d failed:\n%s", r.Seed, b.String())
 		require.Positive(t, r.Ops)
+		if cfg.LinClients > 0 {
+			require.Positive(t, r.LinOps, "seed %d recorded no linearizability history", r.Seed)
+			require.Equal(t, cfg.LinAccounts, r.LinHistories)
+		}
 	}
 }
 
