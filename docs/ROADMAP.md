@@ -129,6 +129,6 @@ Build in order. Each milestone is one Claude Code session (`/milestone M<n>`), o
 - [x] README: one-paragraph pitch → failure model → invariants → results table → architecture diagram → how to reproduce (`make up && make chaos SEEDS=500 && make bench`) → honest limitations
 - [x] Architecture + state machine diagrams (Mermaid from DESIGN.md)
 - [x] Blog post draft in `docs/blog.md`: "I crashed my payments ledger N times. Here's what broke first."
-- [ ] Clean CI badge, tagged `v1.0.0`
+- [x] Clean CI badge, tagged `v1.0.0`
 
 **Done when:** a stranger can clone, run three commands and reproduce your numbers.
