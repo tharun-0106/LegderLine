@@ -5,6 +5,7 @@
 // chaos/failing_seeds.txt and exits 1 on any violation.
 //
 //	go run ./chaos/cmd/chaos -seeds 500            # seeds 1..500
+//	go run ./chaos/cmd/chaos -seeds 500 -out docs/RESULTS.md  # what `make chaos` runs
 //	go run ./chaos/cmd/chaos -seed 42              # one seed
 //	go run ./chaos/cmd/chaos -create-template      # used by `make migrate`
 package main
@@ -36,6 +37,7 @@ func run() int {
 	createTemplate := flag.Bool("create-template", false, "create the template database if missing, then exit")
 	record := flag.Bool("record", true, "append failing seeds to "+chaos.FailingSeedsFile)
 	verbose := flag.Bool("v", false, "log the deployments' warnings to stderr")
+	out := flag.String("out", "", "results file to write the chaos section into, e.g. docs/RESULTS.md (empty: print only)")
 	flag.IntVar(&cfg.Clients, "clients", cfg.Clients, "concurrent clients per seed")
 	flag.IntVar(&cfg.OpsPerClient, "ops", cfg.OpsPerClient, "operations per client")
 	flag.IntVar(&cfg.Dilation, "dilation", cfg.Dilation, "fake-clock speed-up over real time")
@@ -86,7 +88,19 @@ func run() int {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
-	chaos.WriteSummary(os.Stdout, results, time.Since(began))
+	elapsed := time.Since(began)
+	chaos.WriteSummary(os.Stdout, results, elapsed)
+	// Failing runs are written too: the published numbers are whatever
+	// the last run found.
+	var writeErr error
+	if *out != "" && len(results) > 0 {
+		section := chaos.Markdown(chaos.Summarize(results, elapsed), cfg, *parallel, time.Now())
+		if writeErr = chaos.WriteResults(*out, section); writeErr != nil {
+			fmt.Fprintln(os.Stderr, "writing results:", writeErr)
+		} else {
+			fmt.Printf("chaos section written to %s\n", *out)
+		}
+	}
 
 	var failing []uint64
 	for _, r := range results {
@@ -108,6 +122,9 @@ func run() int {
 	}
 	if len(failing) > 0 {
 		return 1
+	}
+	if writeErr != nil {
+		return 2
 	}
 	return 0
 }

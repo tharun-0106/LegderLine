@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tharun-0106/LegderLine/internal/faults"
+	"github.com/tharun-0106/LegderLine/internal/resultsdoc"
 )
 
 // FailingSeedsFile is where failing seeds are recorded, relative to the
@@ -54,81 +55,201 @@ func WriteSeedLine(w io.Writer, r Result) {
 	}
 }
 
+// The chaos section of docs/RESULTS.md lies between these markers; `make
+// chaos` rewrites it after every run (DESIGN §12).
+const (
+	BeginMarker = "<!-- chaos:begin -->"
+	EndMarker   = "<!-- chaos:end -->"
+)
+
+// Summary is the totals over a run's results, rendered by WriteSummary
+// (text) and Markdown (RESULTS.md).
+type Summary struct {
+	Seeds                          int
+	Elapsed                        time.Duration
+	Violations, HarnessErrors      int
+	Failing                        []uint64
+	WriteModes                     map[string]int
+	Ops, Requests, Unresolved      int64
+	WorkerRestarts, RelayRestarts  int64
+	Payments, Outcomes             map[string]int
+	LinOps, LinHistories, LinViols int
+	Tampered, Detected             map[TamperKind]int
+	Faults                         map[faults.Point]int
+}
+
+// Summarize totals results.
+func Summarize(results []Result, elapsed time.Duration) Summary {
+	s := Summary{
+		Seeds: len(results), Elapsed: elapsed, WriteModes: map[string]int{},
+		Payments: map[string]int{}, Outcomes: map[string]int{},
+		Tampered: map[TamperKind]int{}, Detected: map[TamperKind]int{}, Faults: map[faults.Point]int{},
+	}
+	for _, r := range results {
+		s.WriteModes[string(r.WriteMode)]++
+		if r.Tamper != nil {
+			s.Tampered[r.Tamper.Kind]++
+			if r.TamperDetected {
+				s.Detected[r.Tamper.Kind]++
+			}
+		}
+		if r.Failed() {
+			s.Failing = append(s.Failing, r.Seed)
+		}
+		s.Violations += len(r.Violations)
+		if r.Err != nil {
+			s.HarnessErrors++
+		}
+		s.Ops, s.Requests, s.Unresolved = s.Ops+r.Ops, s.Requests+r.Requests, s.Unresolved+r.Unresolved
+		s.WorkerRestarts, s.RelayRestarts = s.WorkerRestarts+r.WorkerRestarts, s.RelayRestarts+r.RelayRestarts
+		s.LinOps, s.LinHistories = s.LinOps+r.LinOps, s.LinHistories+r.LinHistories
+		for _, v := range r.Violations {
+			if strings.HasPrefix(v, linViolationPrefix) {
+				s.LinViols++
+			}
+		}
+		for k, v := range r.Payments {
+			s.Payments[k] += v
+		}
+		for k, v := range r.Faults {
+			s.Faults[k] += v
+		}
+		for k, v := range r.Outcomes {
+			s.Outcomes[k] += v
+		}
+	}
+	return s
+}
+
+// tamperTotals returns how many tampers were applied and detected.
+func (s Summary) tamperTotals() (tampered, detected int) {
+	for _, k := range TamperKinds {
+		tampered, detected = tampered+s.Tampered[k], detected+s.Detected[k]
+	}
+	return tampered, detected
+}
+
+func (s Summary) failingList() string {
+	parts := make([]string, len(s.Failing))
+	for i, seed := range s.Failing {
+		parts[i] = strconv.FormatUint(seed, 10)
+	}
+	return strings.Join(parts, " ")
+}
+
 // WriteSummary writes the totals over results: seeds, violations, payments
 // by status, and faults injected by type, flagging any point that never
 // fired.
 func WriteSummary(w io.Writer, results []Result, elapsed time.Duration) {
-	var failing []string
-	violations, errs := 0, 0
-	var ops, reqs, unresolved, restarts, relays int64
-	linOps, linHistories, linViolations := 0, 0, 0
-	payments := map[string]int{}
-	fired := map[faults.Point]int{}
-	outcomes := map[string]int{}
-	tampered, detected := map[TamperKind]int{}, map[TamperKind]int{}
-	modes := map[string]int{}
-	for _, r := range results {
-		modes[string(r.WriteMode)]++
-		if r.Tamper != nil {
-			tampered[r.Tamper.Kind]++
-			if r.TamperDetected {
-				detected[r.Tamper.Kind]++
-			}
-		}
-		if r.Failed() {
-			failing = append(failing, strconv.FormatUint(r.Seed, 10))
-		}
-		violations += len(r.Violations)
-		if r.Err != nil {
-			errs++
-		}
-		ops, reqs, unresolved = ops+r.Ops, reqs+r.Requests, unresolved+r.Unresolved
-		restarts, relays = restarts+r.WorkerRestarts, relays+r.RelayRestarts
-		linOps, linHistories = linOps+r.LinOps, linHistories+r.LinHistories
-		for _, v := range r.Violations {
-			if strings.HasPrefix(v, linViolationPrefix) {
-				linViolations++
-			}
-		}
-		for k, v := range r.Payments {
-			payments[k] += v
-		}
-		for k, v := range r.Faults {
-			fired[k] += v
-		}
-		for k, v := range r.Outcomes {
-			outcomes[k] += v
-		}
-	}
+	s := Summarize(results, elapsed)
 	p := func(format string, args ...any) { _, _ = fmt.Fprintf(w, format, args...) }
 	p("\n=== chaos summary ===\n")
 	p("seeds: %d   violations: %d   harness errors: %d   failing seeds: %d   elapsed: %s\n",
-		len(results), violations, errs, len(failing), elapsed.Round(time.Second))
-	if len(failing) > 0 {
-		p("failing: %s\n", strings.Join(failing, " "))
+		s.Seeds, s.Violations, s.HarnessErrors, len(s.Failing), s.Elapsed.Round(time.Second))
+	if len(s.Failing) > 0 {
+		p("failing: %s\n", s.failingList())
 	}
-	p("write paths: %s\n", formatCounts(modes))
-	p("ops: %d   requests: %d   unresolved by clients (settled later): %d\n", ops, reqs, unresolved)
-	p("payments: %s   (settled vs left pending)\n", formatCounts(payments))
-	p("worker restarts after api crashes: %d   relay restarts after relay crashes: %d\n", restarts, relays)
-	p("definite answers: %s\n", formatCounts(outcomes))
-	p("linearizability: histories checked %d (%d ops), violations %d\n", linHistories, linOps, linViolations)
-	var tamperTotal, detectedTotal int
+	p("write paths: %s\n", formatCounts(s.WriteModes))
+	p("ops: %d   requests: %d   unresolved by clients (settled later): %d\n", s.Ops, s.Requests, s.Unresolved)
+	p("payments: %s   (settled vs left pending)\n", formatCounts(s.Payments))
+	p("worker restarts after api crashes: %d   relay restarts after relay crashes: %d\n", s.WorkerRestarts, s.RelayRestarts)
+	p("definite answers: %s\n", formatCounts(s.Outcomes))
+	p("linearizability: histories checked %d (%d ops), violations %d\n", s.LinHistories, s.LinOps, s.LinViols)
 	byKind := make([]string, 0, len(TamperKinds))
 	for _, k := range TamperKinds {
-		tamperTotal, detectedTotal = tamperTotal+tampered[k], detectedTotal+detected[k]
-		byKind = append(byKind, fmt.Sprintf("%s %d/%d", k, detected[k], tampered[k]))
+		byKind = append(byKind, fmt.Sprintf("%s %d/%d", k, s.Detected[k], s.Tampered[k]))
 	}
-	p("journal.tamper: detected %d/%d   (%s)\n", detectedTotal, tamperTotal, strings.Join(byKind, ", "))
+	tampered, detected := s.tamperTotals()
+	p("journal.tamper: detected %d/%d   (%s)\n", detected, tampered, strings.Join(byKind, ", "))
 	p("\nfaults injected by type:\n")
 	for _, pr := range Points {
 		mark := ""
-		if fired[pr.p] == 0 {
+		if s.Faults[pr.p] == 0 {
 			mark = "   <- never fired"
 		}
-		p("  %-28s %6d%s\n", pr.p, fired[pr.p], mark)
+		p("  %-28s %6d%s\n", pr.p, s.Faults[pr.p], mark)
 	}
-	p("  %-28s %6d   (once per seed, after the checks)\n", faults.JournalTamper, fired[faults.JournalTamper])
+	p("  %-28s %6d   (once per seed, after the checks)\n", faults.JournalTamper, s.Faults[faults.JournalTamper])
+}
+
+// Markdown renders s as the chaos section of RESULTS.md, markers included.
+// date is when the run finished; parallel is how many seeds ran at once.
+func Markdown(s Summary, cfg Config, parallel int, date time.Time) string {
+	var b strings.Builder
+	p := func(format string, args ...any) { _, _ = fmt.Fprintf(&b, format, args...) }
+	p("%s\n## Chaos: invariants under injected faults\n\n", BeginMarker)
+	p("Produced by `make chaos SEEDS=%d` on %s, in %s. Each seed runs on its own fresh database (DESIGN §4).\n\n",
+		s.Seeds, date.UTC().Format("2006-01-02 15:04 MST"), s.Elapsed.Round(time.Second))
+
+	tampered, detected := s.tamperTotals()
+	failing := "none"
+	if len(s.Failing) > 0 {
+		failing = s.failingList()
+	}
+	p("| Metric | Result |\n| --- | ---: |\n")
+	p("| Seeds run | %d (%s) |\n", s.Seeds, mdCounts(s.WriteModes))
+	p("| Invariant and contract violations (I1–I8, client checks) | **%d** |\n", s.Violations)
+	p("| Harness errors | %d |\n", s.HarnessErrors)
+	p("| Failing seeds | %s |\n", failing)
+	p("| Client operations / HTTP requests | %d / %d |\n", s.Ops, s.Requests)
+	p("| Operations left indeterminate by clients, settled later | %d |\n", s.Unresolved)
+	settled := maps.Clone(s.Payments)
+	delete(settled, "pending")
+	p("| Payments settled / left pending | %s / **%d** |\n", mdCounts(settled), s.Payments["pending"])
+	p("| Linearizability: histories checked (ops), violations | %d (%d), **%d** |\n", s.LinHistories, s.LinOps, s.LinViols)
+	p("| Journal tampering detected | **%d / %d** |\n", detected, tampered)
+	p("| Worker restarts after API crashes / relay restarts | %d / %d |\n", s.WorkerRestarts, s.RelayRestarts)
+
+	p("\n| Fault injected | Count |\n| --- | ---: |\n")
+	for _, pr := range Points {
+		mark := ""
+		if s.Faults[pr.p] == 0 {
+			mark = " (never fired)"
+		}
+		p("| `%s` | %d%s |\n", pr.p, s.Faults[pr.p], mark)
+	}
+	p("| `%s` | %d |\n", faults.JournalTamper, s.Faults[faults.JournalTamper])
+
+	byKind := make([]string, 0, len(TamperKinds))
+	for _, k := range TamperKinds {
+		byKind = append(byKind, fmt.Sprintf("%s %d/%d", k, s.Detected[k], s.Tampered[k]))
+	}
+	p("\nTamper kinds, detected/applied: %s.\n\n", strings.Join(byKind, ", "))
+	p("**Workload per seed:** %d clients × %d operations (payments, single- and two-phase transfers, with retries, "+
+		"concurrent duplicates and key mismatches), plus %d linearizability clients × %d operations on %d accounts of their own. "+
+		"Fake clock at %d× real time; %d seeds at a time; write path %s. "+
+		"After the workload, faults stop, the system settles, and `invariants.Check` (I1–I8) plus the client-side checks run; "+
+		"then the journal is tampered with once and both verifiers must catch it.\n",
+		cfg.Clients, cfg.OpsPerClient, cfg.LinClients, cfg.LinOpsPerClient, cfg.LinAccounts,
+		cfg.Dilation, parallel, describeWriteMode(cfg.WriteMode))
+	p("%s\n", EndMarker)
+	return b.String()
+}
+
+func describeWriteMode(mode string) string {
+	if mode == WriteAlternate {
+		return "alternating by seed (odd seeds rowlock, even seeds singlewriter)"
+	}
+	return mode
+}
+
+// WriteResults puts section (from Markdown) into the file at path,
+// replacing an earlier chaos section and keeping everything else.
+func WriteResults(path, section string) error {
+	return resultsdoc.Write(path, BeginMarker, EndMarker, section)
+}
+
+// mdCounts is formatCounts for prose: "a 3, b 4".
+func mdCounts[K ~string](m map[K]int) string {
+	if len(m) == 0 {
+		return "none"
+	}
+	keys := slices.Sorted(maps.Keys(m))
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = fmt.Sprintf("%s %d", k, m[k])
+	}
+	return strings.Join(parts, ", ")
 }
 
 func formatCounts[K ~string](m map[K]int) string {

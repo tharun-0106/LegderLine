@@ -3,9 +3,7 @@ package bench
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"runtime"
@@ -16,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/tharun-0106/LegderLine/internal/ledger"
+	"github.com/tharun-0106/LegderLine/internal/resultsdoc"
 )
 
 // The bench section of docs/RESULTS.md lies between these markers; the
@@ -179,27 +178,11 @@ func ms(d time.Duration) string {
 // replacing an earlier bench section between the markers and keeping
 // everything else. A missing file is created.
 func WriteResults(path, section string) error {
-	old, err := os.ReadFile(path) //nolint:gosec // G304: the caller's output path
-	if errors.Is(err, fs.ErrNotExist) {
-		old = []byte("# Ledgerline — Results\n\nMeasured evidence for the claims in DESIGN.md (§12).\n")
-	} else if err != nil {
-		return err
-	}
-	return os.WriteFile(path, []byte(ReplaceSection(string(old), section)), 0o644) //nolint:gosec // G306: a docs file
+	return resultsdoc.Write(path, BeginMarker, EndMarker, section)
 }
 
 // ReplaceSection returns doc with its bench section replaced by section,
 // or with section appended if doc has none.
 func ReplaceSection(doc, section string) string {
-	i := strings.Index(doc, BeginMarker)
-	j := strings.Index(doc, EndMarker)
-	if i >= 0 && j > i {
-		rest := doc[j+len(EndMarker):]
-		rest = strings.TrimPrefix(rest, "\n")
-		return doc[:i] + section + rest
-	}
-	if !strings.HasSuffix(doc, "\n") {
-		doc += "\n"
-	}
-	return doc + "\n" + section
+	return resultsdoc.Replace(doc, BeginMarker, EndMarker, section)
 }
