@@ -45,6 +45,10 @@ func requireClean(t *testing.T, cfg chaos.Config, seeds []uint64) {
 			require.Positive(t, r.LinOps, "seed %d recorded no linearizability history", r.Seed)
 			require.Equal(t, cfg.LinAccounts, r.LinHistories)
 		}
+		if cfg.Tamper {
+			require.NotNil(t, r.Tamper, "seed %d applied no journal.tamper", r.Seed)
+			require.True(t, r.TamperDetected, "seed %d: journal.tamper %s missed", r.Seed, r.Tamper)
+		}
 	}
 }
 

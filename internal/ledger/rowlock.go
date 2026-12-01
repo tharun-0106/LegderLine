@@ -46,11 +46,6 @@ SET debits_pending = $2, debits_posted = $3, credits_pending = $4, credits_poste
     version = version + 1
 WHERE id = $1`
 
-// One debit-side and one credit-side entry of the same amount.
-const sqlInsertEntryPair = `
-INSERT INTO journal_entries (transfer_id, account_id, kind, amount)
-VALUES ($1, $2, $4, $6), ($1, $3, $5, $6)`
-
 const sqlInsertTransition = `
 INSERT INTO transfer_transitions (transfer_id, from_status, to_status, amount, at, idem_merchant_id, idem_key)
 VALUES ($1, $2, $3, $4, $5, $6, $7)`
@@ -200,7 +195,7 @@ func (l *Ledger) createIn(ctx context.Context, tx pgx.Tx, n NewTransfer) (t Tran
 	if err := writeCounters(ctx, tx, debit, credit); err != nil {
 		return Transfer{}, false, err
 	}
-	if err := insertEntryPair(ctx, tx, t.ID, debit.ID, credit.ID, debitKind, creditKind, t.Amount); err != nil {
+	if err := appendEntries(ctx, tx, entryPair(t.ID, debit.ID, credit.ID, debitKind, creditKind, t.Amount)); err != nil {
 		return Transfer{}, false, err
 	}
 	if err := insertTransition(ctx, tx, t.ID, nil, t.Status, t.Amount, now); err != nil {
@@ -256,17 +251,6 @@ func writeCounters(ctx context.Context, tx pgx.Tx, accts ...Account) error {
 		if tag.RowsAffected() != 1 {
 			return errInternal(nil, "update account %s: %d rows affected", a.ID, tag.RowsAffected())
 		}
-	}
-	return nil
-}
-
-func insertEntryPair(ctx context.Context, tx pgx.Tx, transferID, debitID, creditID uuid.UUID, debitKind, creditKind EntryKind, amount int64) error {
-	tag, err := tx.Exec(ctx, sqlInsertEntryPair, transferID, debitID, creditID, string(debitKind), string(creditKind), amount)
-	if err != nil {
-		return errInternal(err, "insert journal entries")
-	}
-	if tag.RowsAffected() != 2 {
-		return errInternal(nil, "insert journal entries: %d rows affected", tag.RowsAffected())
 	}
 	return nil
 }

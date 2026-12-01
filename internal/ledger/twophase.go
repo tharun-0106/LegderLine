@@ -164,15 +164,14 @@ func (l *Ledger) transitionIn(ctx context.Context, tx pgx.Tx, id uuid.UUID, to S
 	if err := writeCounters(ctx, tx, debit, credit); err != nil {
 		return Transfer{}, err
 	}
-	if err := insertEntryPair(ctx, tx, t.ID, debit.ID, credit.ID, KindReleaseDebit, KindReleaseCredit, released); err != nil {
-		return Transfer{}, err
-	}
+	entries := entryPair(t.ID, debit.ID, credit.ID, KindReleaseDebit, KindReleaseCredit, released)
 	transitionAmount := released
 	if to == StatusPosted {
-		if err := insertEntryPair(ctx, tx, t.ID, debit.ID, credit.ID, KindPostDebit, KindPostCredit, posted); err != nil {
-			return Transfer{}, err
-		}
+		entries = append(entries, entryPair(t.ID, debit.ID, credit.ID, KindPostDebit, KindPostCredit, posted)...)
 		transitionAmount = posted
+	}
+	if err := appendEntries(ctx, tx, entries); err != nil {
+		return Transfer{}, err
 	}
 	from := StatusPending
 	if err := insertTransition(ctx, tx, t.ID, &from, to, transitionAmount, now); err != nil {

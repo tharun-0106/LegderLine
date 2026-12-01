@@ -26,6 +26,12 @@ type config struct {
 	// SweeperBatch is how many due transfers the sweeper selects per query
 	// (SWEEPER_BATCH, positive integer, default 100).
 	SweeperBatch int
+	// SealInterval is how often the sealer seals full journal segments
+	// (SEAL_INTERVAL, Go duration, default 10s).
+	SealInterval time.Duration
+	// SealSegmentSize is how many journal entries one sealed segment holds
+	// (SEAL_SEGMENT_SIZE, positive integer, default 1000).
+	SealSegmentSize int
 	// IdempotencyCleanupInterval is how often keys older than the 7-day
 	// retention are deleted (IDEMPOTENCY_CLEANUP_INTERVAL, Go duration,
 	// default 1h).
@@ -74,6 +80,8 @@ const (
 	defaultShutdownTimeout = 10 * time.Second
 	defaultSweeperInterval = time.Second
 	defaultSweeperBatch    = 100
+	defaultSealInterval    = 10 * time.Second
+	defaultSealSegmentSize = 1000
 
 	defaultIdempotencyCleanupInterval = time.Hour
 	defaultIdempotencyCleanupBatch    = 1000
@@ -97,6 +105,8 @@ func loadConfig(getenv func(string) string) (config, error) {
 		ShutdownTimeout: defaultShutdownTimeout,
 		SweeperInterval: defaultSweeperInterval,
 		SweeperBatch:    defaultSweeperBatch,
+		SealInterval:    defaultSealInterval,
+		SealSegmentSize: defaultSealSegmentSize,
 
 		IdempotencyCleanupInterval: defaultIdempotencyCleanupInterval,
 		IdempotencyCleanupBatch:    defaultIdempotencyCleanupBatch,
@@ -126,6 +136,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 	}{
 		{"SHUTDOWN_TIMEOUT", &cfg.ShutdownTimeout},
 		{"SWEEPER_INTERVAL", &cfg.SweeperInterval},
+		{"SEAL_INTERVAL", &cfg.SealInterval},
 		{"IDEMPOTENCY_CLEANUP_INTERVAL", &cfg.IdempotencyCleanupInterval},
 		{"PSP_TIMEOUT", &cfg.PSPTimeout},
 		{"PAYMENT_HOLD_TIMEOUT", &cfg.PaymentHoldTimeout},
@@ -151,6 +162,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		dst  *int
 	}{
 		{"SWEEPER_BATCH", &cfg.SweeperBatch},
+		{"SEAL_SEGMENT_SIZE", &cfg.SealSegmentSize},
 		{"IDEMPOTENCY_CLEANUP_BATCH", &cfg.IdempotencyCleanupBatch},
 		{"RECOVERY_BATCH", &cfg.RecoveryBatch},
 		{"OUTBOX_RELAY_BATCH", &cfg.OutboxRelayBatch},

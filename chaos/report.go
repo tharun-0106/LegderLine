@@ -33,9 +33,16 @@ func WriteSeedLine(w io.Writer, r Result) {
 	for _, n := range r.Faults {
 		fired += n
 	}
-	_, _ = fmt.Fprintf(w, "seed %-6d %-22s %6.1fs (load %.1fs, settle %.1fs)  ops=%d reqs=%d payments=%s faults=%d restarts=%d/%d lin=%d/%d\n",
+	tamper := "-"
+	if r.Tamper != nil {
+		tamper = fmt.Sprintf("%s@%d", r.Tamper.Kind, r.Tamper.Seq)
+		if !r.TamperDetected {
+			tamper += "(MISSED)"
+		}
+	}
+	_, _ = fmt.Fprintf(w, "seed %-6d %-22s %6.1fs (load %.1fs, settle %.1fs)  ops=%d reqs=%d payments=%s faults=%d restarts=%d/%d lin=%d/%d tamper=%s\n",
 		r.Seed, status, r.Duration.Seconds(), r.Workload.Seconds(), r.Settle.Seconds(), r.Ops, r.Requests,
-		formatCounts(r.Payments), fired, r.WorkerRestarts, r.RelayRestarts, r.LinOps, r.LinHistories)
+		formatCounts(r.Payments), fired, r.WorkerRestarts, r.RelayRestarts, r.LinOps, r.LinHistories, tamper)
 	if r.Err != nil {
 		_, _ = fmt.Fprintf(w, "    error: %v\n", r.Err)
 	}
@@ -58,7 +65,14 @@ func WriteSummary(w io.Writer, results []Result, elapsed time.Duration) {
 	payments := map[string]int{}
 	fired := map[faults.Point]int{}
 	outcomes := map[string]int{}
+	tampered, detected := map[TamperKind]int{}, map[TamperKind]int{}
 	for _, r := range results {
+		if r.Tamper != nil {
+			tampered[r.Tamper.Kind]++
+			if r.TamperDetected {
+				detected[r.Tamper.Kind]++
+			}
+		}
 		if r.Failed() {
 			failing = append(failing, strconv.FormatUint(r.Seed, 10))
 		}
@@ -96,6 +110,13 @@ func WriteSummary(w io.Writer, results []Result, elapsed time.Duration) {
 	p("worker restarts after api crashes: %d   relay restarts after relay crashes: %d\n", restarts, relays)
 	p("definite answers: %s\n", formatCounts(outcomes))
 	p("linearizability: histories checked %d (%d ops), violations %d\n", linHistories, linOps, linViolations)
+	var tamperTotal, detectedTotal int
+	byKind := make([]string, 0, len(TamperKinds))
+	for _, k := range TamperKinds {
+		tamperTotal, detectedTotal = tamperTotal+tampered[k], detectedTotal+detected[k]
+		byKind = append(byKind, fmt.Sprintf("%s %d/%d", k, detected[k], tampered[k]))
+	}
+	p("journal.tamper: detected %d/%d   (%s)\n", detectedTotal, tamperTotal, strings.Join(byKind, ", "))
 	p("\nfaults injected by type:\n")
 	for _, pr := range Points {
 		mark := ""
@@ -104,6 +125,7 @@ func WriteSummary(w io.Writer, results []Result, elapsed time.Duration) {
 		}
 		p("  %-28s %6d%s\n", pr.p, fired[pr.p], mark)
 	}
+	p("  %-28s %6d   (once per seed, after the checks)\n", faults.JournalTamper, fired[faults.JournalTamper])
 }
 
 func formatCounts[K ~string](m map[K]int) string {

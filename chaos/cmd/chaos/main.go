@@ -42,6 +42,7 @@ func run() int {
 	flag.BoolVar(&cfg.KeepFailedDB, "keep-failed-db", cfg.KeepFailedDB, "keep a failing seed's database")
 	flag.IntVar(&cfg.LinClients, "lin-clients", cfg.LinClients, "linearizability clients per seed (0 turns the check off)")
 	flag.IntVar(&cfg.LinOpsPerClient, "lin-ops", cfg.LinOpsPerClient, "operations per linearizability client")
+	flag.BoolVar(&cfg.Tamper, "tamper", cfg.Tamper, "tamper with each seed's journal after its checks; fail unless detected")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

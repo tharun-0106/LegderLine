@@ -39,6 +39,10 @@ type Result struct {
 	// LinOps is how many operations the linearizability histories hold,
 	// and LinHistories how many per-account histories were checked.
 	LinOps, LinHistories int
+	// Tamper is the journal.tamper applied after the checks (nil if
+	// none), and TamperDetected whether both verifiers caught it.
+	Tamper         *TamperCase
+	TamperDetected bool
 	// Violations are broken invariants, contract breaks and
 	// non-linearizable histories.
 	Violations []string
@@ -80,10 +84,18 @@ func Run(ctx context.Context, cfg Config, js jetstream.JetStream, runID string, 
 		res.Err = err
 	}
 	res.Settle = time.Since(began)
-	// Nothing may write while the state is checked.
+	// Nothing may write while the state is checked. Seal what the sealer
+	// left, so the checks cover as many manifests as possible.
 	e.quiet()
 	if res.Err == nil {
-		res.Violations, res.Err = e.check(ctx)
+		if _, err := e.ledger.SealAvailable(ctx, sealSegment); err != nil {
+			res.Violations = append(res.Violations, "sealer: "+err.Error())
+		}
+	}
+	if res.Err == nil {
+		var vs []string
+		vs, res.Err = e.check(ctx)
+		res.Violations = append(res.Violations, vs...)
 	}
 	if res.Err == nil && cfg.LinClients > 0 {
 		var lc linCheck
@@ -92,9 +104,19 @@ func Run(ctx context.Context, cfg Config, js jetstream.JetStream, runID string, 
 		res.Violations = append(res.Violations, lc.violations...)
 	}
 	res.Violations = append(w.violations, res.Violations...)
+	// The tamper damages the database for good, so it runs last, and only
+	// on a clean one: its expected report assumes an intact chain.
+	if res.Err == nil && cfg.Tamper && len(res.Violations) == 0 {
+		var vs []string
+		vs, res.Err = e.tamper(ctx, &res)
+		res.Violations = append(res.Violations, vs...)
+	}
 	res.Ops, res.Requests, res.Unresolved = w.ops.Load(), w.requests.Load(), w.unresolved.Load()
 	res.Outcomes = w.outcomes
 	res.Faults = e.inj.seeded.Counts()
+	if res.Tamper != nil {
+		res.Faults[faults.JournalTamper]++
+	}
 	res.WorkerRestarts, res.RelayRestarts = e.workers.restarts.Load(), e.workers.relays.Load()
 	if res.Err == nil {
 		res.Payments, res.Err = e.paymentsByStatus(ctx)

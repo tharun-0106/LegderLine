@@ -1,0 +1,24 @@
+diff -ru a/internal/invariants/i8.go b/internal/invariants/i8.go
+--- a/internal/invariants/i8.go	2026-12-01 21:35:08.501802000 +0530
++++ b/internal/invariants/i8.go	2026-12-01 21:35:08.662860700 +0530
+@@ -46,7 +46,7 @@
+            ELSE 'hash does not match the entry''s contents'
+        END
+ FROM e
+-WHERE prev_hash <> coalesce(pred_hash, ` + sqlZeroHash + `) OR hash <> computed
++WHERE prev_hash <> coalesce(pred_hash, ` + sqlZeroHash + `) -- BROKEN: contents not re-hashed
+ ORDER BY seq
+ LIMIT 50`
+ 
+diff -ru a/internal/ledger/verify.go b/internal/ledger/verify.go
+--- a/internal/ledger/verify.go	2026-12-01 21:35:08.476761800 +0530
++++ b/internal/ledger/verify.go	2026-12-01 21:35:08.623770800 +0530
+@@ -175,7 +175,7 @@
+ 		buf = append(buf, v[2]...) // account_id
+ 		buf = append(buf, v[4]...) // amount
+ 		buf = append(buf, v[3]...) // kind
+-		if sum := sha256.Sum256(buf); !bytes.Equal(sum[:], storedHash) {
++		if sum := sha256.Sum256(buf); false && !bytes.Equal(sum[:], storedHash) { // BROKEN: entry contents not re-hashed
+ 			r.add(seq, "hash does not match the entry's contents")
+ 		}
+ 		sv.entry(seq, storedHash)

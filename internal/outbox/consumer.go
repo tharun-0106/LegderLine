@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/tharun-0106/LegderLine/internal/clock"
@@ -66,7 +67,9 @@ var ErrMalformed = errors.New("outbox: malformed event")
 type ConsumeOptions struct {
 	// Batch is how many messages one pull fetches (default 64).
 	Batch int
-	// MaxWait bounds one pull (default 1s).
+	// MaxWait bounds one pull (default 1s). The broker expires the pull;
+	// Consume notices a cancelled ctx at the end of a pull, so stopping
+	// takes up to MaxWait (plus the client's 1s grace for the expiry).
 	MaxWait time.Duration
 	// RetryDelay is how long to wait after a failed pull (default 1s).
 	RetryDelay time.Duration
@@ -103,9 +106,11 @@ func Consume(ctx context.Context, cons jetstream.Consumer, clk clock.Clock, log 
 func fetch(ctx context.Context, cons jetstream.Consumer, log *slog.Logger, opts ConsumeOptions,
 	handle func(ctx context.Context, env Envelope) error,
 ) error {
-	fctx, cancel := context.WithTimeout(ctx, opts.MaxWait)
-	defer cancel()
-	batch, err := cons.Fetch(opts.Batch, jetstream.FetchContext(fctx))
+	// The pull's lifetime is left to the broker (FetchMaxWait), not to a
+	// client-side context deadline: a client that gives up on its own can
+	// drop a message the broker delivered just before, leaving it unacked
+	// until AckWait (30s by default) runs out and it is redelivered.
+	batch, err := cons.Fetch(opts.Batch, jetstream.FetchMaxWait(opts.MaxWait))
 	if err != nil {
 		return err
 	}
@@ -113,8 +118,8 @@ func fetch(ctx context.Context, cons jetstream.Consumer, log *slog.Logger, opts 
 		handleMsg(ctx, msg, log, handle)
 	}
 	err = batch.Error()
-	if err == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		return nil // an empty pull
+	if err == nil || errors.Is(err, nats.ErrTimeout) {
+		return nil // the pull expired
 	}
 	return err
 }

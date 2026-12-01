@@ -19,6 +19,17 @@ import (
 	"github.com/tharun-0106/LegderLine/internal/testdb"
 )
 
+// Rows a corruption case inserts into journal_entries get a seq far beyond
+// any real one, random per statement so that parallel cases (each in its
+// own rolled-back transaction) never wait on each other's keys, and zero
+// hashes. They also break the hash chain (I8), which the cases allow.
+const (
+	forgedSeq = `(8000000000000000000 + (random() * 1e15)::bigint * 1000 + row_number() OVER ())`
+	zeroHash  = `decode(repeat('00', 32), 'hex')`
+	// forgedCols fills (seq, prev_hash, hash).
+	forgedCols = forgedSeq + `, ` + zeroHash + `, ` + zeroHash
+)
+
 func TestViolationsError(t *testing.T) {
 	t.Parallel()
 	err := invariants.Violations{{Invariant: "I1", Detail: "a"}, {Invariant: "I3", Detail: "b"}}
@@ -78,8 +89,8 @@ func TestCheckDetects(t *testing.T) {
 		},
 		{
 			name: "journal entry without counters",
-			steps: []step{{`INSERT INTO journal_entries (transfer_id, account_id, kind, amount)
-				SELECT transfer_id, account_id, kind, amount FROM journal_entries WHERE account_id = $1`, &w}},
+			steps: []step{{`INSERT INTO journal_entries (seq, prev_hash, hash, transfer_id, account_id, kind, amount)
+				SELECT ` + forgedCols + `, transfer_id, account_id, kind, amount FROM journal_entries WHERE account_id = $1`, &w}},
 			want:  []string{"I2"},
 			inMsg: w.ID.String(),
 		},
@@ -244,10 +255,11 @@ func TestCheckDetectsI6(t *testing.T) {
 			// history explains the release.
 			name: "release without a transition",
 			steps: []step{
-				{`INSERT INTO journal_entries (transfer_id, account_id, kind, amount)
-				  SELECT id, debit_account, 'release_debit', amount FROM transfers WHERE id = $1
-				  UNION ALL
-				  SELECT id, credit_account, 'release_credit', amount FROM transfers WHERE id = $1`, open.ID},
+				{`INSERT INTO journal_entries (seq, prev_hash, hash, transfer_id, account_id, kind, amount)
+				  SELECT ` + forgedCols + `, * FROM (
+				      SELECT id, debit_account, 'release_debit', amount FROM transfers WHERE id = $1
+				      UNION ALL
+				      SELECT id, credit_account, 'release_credit', amount FROM transfers WHERE id = $1) x`, open.ID},
 				{`UPDATE accounts SET debits_pending = debits_pending - 40 WHERE id = $1`, w.ID},
 				{`UPDATE accounts SET credits_pending = credits_pending - 40 WHERE id = $1`, src.ID},
 			},
@@ -256,8 +268,8 @@ func TestCheckDetectsI6(t *testing.T) {
 		},
 		{
 			name: "entry on the wrong side",
-			steps: []step{{`INSERT INTO journal_entries (transfer_id, account_id, kind, amount)
-				SELECT id, credit_account, 'post_debit', 1 FROM transfers WHERE id = $1`, single.ID}},
+			steps: []step{{`INSERT INTO journal_entries (seq, prev_hash, hash, transfer_id, account_id, kind, amount)
+				SELECT ` + forgedCols + `, id, credit_account, 'post_debit', 1 FROM transfers WHERE id = $1`, single.ID}},
 			want:  []string{"I2", "I6"},
 			inMsg: "misplaced 1",
 		},
@@ -378,5 +390,28 @@ func TestCheckDetectsI4(t *testing.T) {
 			require.Contains(t, vs[0].Detail, tc.inMsg)
 		})
 	}
+	require.NoError(t, invariants.Check(ctx, pool))
+}
+
+// TestJournalSQLAgreesWithVerify runs both I8 implementations on the
+// shared database's whole journal, which every package's tests append to,
+// in one snapshot: both must find it intact. (TestTamperDetected in
+// chaos/ makes them agree on broken journals.)
+func TestJournalSQLAgreesWithVerify(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := testdb.Pool(t)
+	seed(t, pool)
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	r, err := ledger.Verify(ctx, tx)
+	require.NoError(t, err)
+	require.True(t, r.OK(), "verify: %v", r.Problems)
+	require.Positive(t, r.Entries)
+	ps, err := invariants.CheckJournalSQL(ctx, tx)
+	require.NoError(t, err)
+	require.Empty(t, ps)
+	require.NoError(t, tx.Rollback(ctx))
 	require.NoError(t, invariants.Check(ctx, pool))
 }

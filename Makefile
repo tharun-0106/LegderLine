@@ -26,7 +26,7 @@ GOOSE_TAGS := no_clickhouse no_libsql no_mssql no_mysql no_sqlite3 no_vertica no
 GOOSE      := go run -tags '$(GOOSE_TAGS)' github.com/pressly/goose/v3/cmd/goose@$(GOOSE_VERSION)
 GOLANGCI   := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
-.PHONY: help up down migrate test lint run chaos
+.PHONY: help up down migrate test lint run chaos verify
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -50,6 +50,9 @@ lint: ## golangci-lint
 
 run: ## Run ledgerd
 	go run ./cmd/ledgerd
+
+verify: ## Verify the journal hash chain and sealed segments of DATABASE_URL
+	go run ./cmd/ledgerctl verify
 
 chaos: ## Chaos runs (SEEDS=N PARALLEL=P); exits non-zero on any violation
 	go run ./chaos/cmd/chaos -seeds $(SEEDS) -parallel $(PARALLEL)
