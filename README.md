@@ -6,7 +6,9 @@ A double-entry ledger and payment core in Go and Postgres that never creates, lo
 
 **Last run, from a fresh clone:** 500 chaos seeds, 77,054 injected faults (including 3,783 API crashes and 1,670 relay crashes), **0 invariant violations**, 0 non-linearizable histories out of 1,000, 0 payments left pending, and 500 of 500 journal tampers detected. On a hot account, batched writes moved **7.8–11× more transfers per second** than row locking.
 
-> Nothing here handles real money. The PSP is a mock that misbehaves on purpose. See [Limitations](#limitations).
+> Nothing here handles real money. The PSP is a mock that misbehaves on purpose.
+
+**Stack:** Go, Postgres 16 (pgx, no ORM), chi, NATS JetStream, goose migrations, porcupine for linearizability, GitHub Actions CI.
 
 ## How it stays correct
 
@@ -31,6 +33,46 @@ After every integration test and every chaos seed, `invariants.Check` verifies e
 | I8 | The journal hash chain and sealed manifests verify |
 
 The full failure model, data model and error table are in [docs/DESIGN.md](docs/DESIGN.md).
+
+## What it survives
+
+Each row is a fault the chaos harness injects.
+
+| Failure | Without protection | Ledgerline's handling |
+| --- | --- | --- |
+| Client retries after a timeout | Double charge | Same key replays the stored response |
+| Two identical requests at once | Both run | Lease on the key row; the second gets `409 in_progress` |
+| Crash after the PSP charged, before recording it | Money taken, ledger unaware | Recovery worker re-queries the PSP with the same key; the webhook also settles |
+| PSP timeout | Unknown outcome | `indeterminate`; settled later, never treated as a decline |
+| PSP answers 500 after charging | Retry charges twice | PSP is idempotent on the payment ID; the retry gets the original charge |
+| Duplicate, late or out-of-order webhook | Applied twice, or wrong final state | Dedup on the PSP event ID; states only move forward |
+| Relay crash after publishing an event | Event applied twice | Consumer dedup on the event ID |
+| Pending transfer never captured | Funds reserved forever | Expiry sweeper with hard deadlines |
+| Journal edited by hand | History silently rewritten | Hash chain + sealed segment manifests |
+
+## A payment, end to end
+
+1. The idempotency middleware fingerprints the request and leases the key, or replays a stored response.
+2. **Pre-RPC (tx 1):** create the payment and a pending transfer that reserves the funds, and save a recovery point.
+3. **RPC (no transaction open):** charge the PSP, using the payment ID as its idempotency key.
+4. **Post-RPC (tx 2):** captured → post the transfer (`201`); declined → void it (`402`); unknown → leave it pending (`504`, retry with the same key).
+5. The webhook, the recovery worker or a same-key retry settles anything left pending, through the same conditional `UPDATE … WHERE status = 'pending'`, and that transaction writes the payment's outbox event.
+
+## Chaos harness
+
+- Each seed gets a fresh database and JetStream stream, and runs the API, workers and mock PSP in-process on a fake clock 10× faster than real time.
+- The seed fixes the fault schedule across 17 fault points: client retries and duplicates, API crashes before and after the PSP call, PSP timeouts and bad webhooks, relay crashes, broker outages and sweeper delays.
+- After the workload, faults stop and the system settles. Then the harness checks I1–I8, that nothing is left pending, and porcupine linearizability on client histories.
+- Finally it tampers with the journal in one of 10 ways, and both verifiers must report the exact first broken entry.
+- Odd seeds run the rowlock write path and even seeds singlewriter. Failing seeds are saved and re-run by `make test`.
+
+The checks have teeth. Each deliberately broken patch in `chaos/testdata/` makes chaos fail:
+
+| Patch | Result on 10 seeds |
+| --- | --- |
+| `broken-no-lease.patch` (idempotency lease ignored) | 8 failed; 48 I4 violations |
+| `broken-stale-read.patch` (balance reads from a cache) | 10 failed; caught only by linearizability |
+| `broken-no-rehash.patch` (verifier skips entry contents) | 3 failed; content edits missed, other tampers still caught |
 
 ## Architecture
 
@@ -104,12 +146,19 @@ Amounts are integers in minor units (paise). Every `POST` requires an `Idempoten
 
 Errors look like `{"error": "...", "message": "...", "outcome": "definite" | "indeterminate"}`. After a definite error, fix the input and retry with a new key. After an indeterminate one, retry with the same key.
 
-## Limitations
+## Layout
 
-- The PSP is a mock, there is one merchant and no auth, and there are no refunds.
-- A seed fixes the fault schedule, not goroutine or Postgres timing. A crash aborts one request, not the whole process, and Postgres is never crashed.
-- The hash chain is tamper-evident, not tamper-proof.
-- The single `journal_head` lock serialises commits, which caps the row-locking path.
-- The benchmarks run in-process on a laptop: compare the ratios, not the absolute rates.
+```
+cmd/ledgerd/          HTTP service
+cmd/ledgerctl/        ledgerctl verify: offline hash-chain check
+internal/ledger/      accounts, transfers, journal, hash chain, rowlock and singlewriter
+internal/idempotency/ key store, lease, middleware
+internal/payments/    payment service, webhook handler, recovery worker
+internal/outbox/      outbox writer, relay, consumer dedup
+internal/invariants/  Check(ctx, db): I1–I8
+chaos/                chaos harness
+bench/                write-path benchmark
+migrations/           goose SQL migrations
+```
 
 More detail in [docs/DESIGN.md](docs/DESIGN.md). The story of building and breaking it is in [docs/blog.md](docs/blog.md).
