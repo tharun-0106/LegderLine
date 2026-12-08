@@ -6,8 +6,6 @@ A double-entry ledger and payment core in Go and Postgres that never creates, lo
 
 **Last run, from a fresh clone:** 500 chaos seeds, 77,054 injected faults (including 3,783 API crashes and 1,670 relay crashes), **0 invariant violations**, 0 non-linearizable histories out of 1,000, 0 payments left pending, and 500 of 500 journal tampers detected. On a hot account, batched writes moved **7.8–11× more transfers per second** than row locking.
 
-> Nothing here handles real money. The PSP is a mock that misbehaves on purpose.
-
 **Stack:** Go, Postgres 16 (pgx, no ORM), chi, NATS JetStream, goose migrations, porcupine for linearizability, GitHub Actions CI.
 
 ## How it stays correct
